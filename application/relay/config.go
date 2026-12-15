@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,6 +60,10 @@ type Config struct {
 	RootDir      string // VYRA_ROOT: absolute path to the VYRA project root
 	EnginePort   string // ENGINE_PORT: port Bun engine listens on (default "5000")
 	WorkerSecret string // WORKER_SECRET: shared secret for engine workers
+	// AllowedOrigins is the WebSocket Origin allowlist: DASHBOARD_URL plus
+	// anything in ALLOWED_ORIGINS. An upgrade with no Origin header (a native
+	// client, a node, curl) is allowed; a browser origin must be on the list.
+	AllowedOrigins []string
 
 	// Process lifecycle policy
 	ProcessSelfHealEnabled       bool          // PROCESS_SELF_HEAL_ENABLED (default: false)
@@ -158,11 +163,7 @@ func LoadConfig() (*Config, error) {
 	}
 
 	// JWT secret for token signing
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if jwtSecret == "" {
-		jwtSecret = "change-me-in-production" // fallback
-		log.Printf("[Config] WARNING: Using default JWT_SECRET. Set JWT_SECRET in production!")
-	}
+	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 
 	// Dev impersonation mode (optional, default: disabled)
 	devImpersonate := os.Getenv("DEV_IMPERSONATE")
@@ -213,7 +214,7 @@ func LoadConfig() (*Config, error) {
 	if enginePort == "" {
 		enginePort = "5000"
 	}
-	workerSecret := os.Getenv("WORKER_SECRET")
+	workerSecret := strings.TrimSpace(os.Getenv("WORKER_SECRET"))
 	processSelfHealEnabled := parseBoolEnv(os.Getenv("PROCESS_SELF_HEAL_ENABLED"), false)
 	processAutoStartDependencies := parseBoolEnv(os.Getenv("PROCESS_AUTO_START_DEPENDENCIES"), false)
 	processAutoStartEngine := parseBoolEnv(os.Getenv("PROCESS_AUTO_START_ENGINE"), true)
@@ -245,6 +246,8 @@ func LoadConfig() (*Config, error) {
 		}
 	}
 
+	allowedOrigins := parseAllowedOrigins(dashboardURL, os.Getenv("ALLOWED_ORIGINS"))
+
 	config := &Config{
 		AppDir:                       appDir,
 		StorageDir:                   storageDir,
@@ -267,6 +270,7 @@ func LoadConfig() (*Config, error) {
 		RootDir:                      rootDir,
 		EnginePort:                   enginePort,
 		WorkerSecret:                 workerSecret,
+		AllowedOrigins:               allowedOrigins,
 		ProcessSelfHealEnabled:       processSelfHealEnabled,
 		ProcessAutoStartDependencies: processAutoStartDependencies,
 		ProcessAutoStartEngine:       processAutoStartEngine,
@@ -313,6 +317,15 @@ func LoadConfig() (*Config, error) {
 		log.Printf("[Config]   DEV_IMPERSONATE: %s", config.DevImpersonate)
 	}
 
+	// Both secrets are validated last, once every other value is in place, so a
+	// placeholder fails the start instead of coming up with a known secret.
+	if err := validateWorkerSecret(config.WorkerSecret); err != nil {
+		return nil, fmt.Errorf("configuration validation errors:\n%v", err)
+	}
+	if err := validateJWTSecret(config.JWTSecret); err != nil {
+		return nil, fmt.Errorf("configuration validation errors:\n%v", err)
+	}
+
 	return config, nil
 }
 
@@ -325,4 +338,84 @@ func parseBoolEnv(raw string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+// validateWorkerSecret refuses the placeholder the images shipped with, so a
+// box cannot come up with a known shared secret between the relay, the engine
+// and the workers.
+func validateWorkerSecret(secret string) error {
+	if secret == "" {
+		return fmt.Errorf("WORKER_SECRET is not set. Generate one with `openssl rand -hex 24` and set it in .env")
+	}
+	lowered := strings.ToLower(secret)
+	if lowered == "change-me" || lowered == "changeme" || lowered == "changeme123" {
+		return fmt.Errorf("WORKER_SECRET is still the placeholder %q. Generate a real one with `openssl rand -hex 24`", secret)
+	}
+	if len(secret) < 16 {
+		return fmt.Errorf("WORKER_SECRET must be at least 16 characters, got %d", len(secret))
+	}
+	return nil
+}
+
+// parseAllowedOrigins builds the WebSocket origin allowlist: the dashboard URL
+// first, then any comma-separated extras from ALLOWED_ORIGINS. Entries are
+// scheme://host[:port], lowercased, without a trailing slash.
+func parseAllowedOrigins(dashboardURL, extra string) []string {
+	out := make([]string, 0, 4)
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		o := normalizeOrigin(raw)
+		if o == "" {
+			return
+		}
+		if _, dup := seen[o]; dup {
+			return
+		}
+		seen[o] = struct{}{}
+		out = append(out, o)
+	}
+	add(dashboardURL)
+	for _, part := range strings.Split(extra, ",") {
+		add(part)
+	}
+	return out
+}
+
+// normalizeOrigin reduces a URL or origin to scheme://host[:port].
+func normalizeOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(u.Host)
+}
+
+// validateJWTSecret refuses the placeholder this box used to ship with.
+//
+// The session JWTs and the signed snapshot/clip URLs are both signed with this
+// value, so a deployment that kept the default had forgeable sessions and
+// forgeable media URLs. There is no safe fallback: the relay refuses to start.
+func validateJWTSecret(secret string) error {
+	if secret == "" {
+		return fmt.Errorf("JWT_SECRET is not set. Generate one with `openssl rand -hex 32` and set it in .env")
+	}
+	switch strings.ToLower(secret) {
+	case "change-me-in-production", "change-me", "changeme", "change-me-in-prod", "secret", "jwt-secret":
+		return fmt.Errorf("JWT_SECRET is still a known placeholder (%q). Generate a real one with `openssl rand -hex 32`", secret)
+	}
+	if len(secret) < 16 {
+		return fmt.Errorf("JWT_SECRET must be at least 16 characters, got %d. Generate one with `openssl rand -hex 32`", len(secret))
+	}
+	return nil
 }

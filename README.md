@@ -78,13 +78,11 @@ Signups are disabled by default, so the relay creates the first account on an
 empty database:
 
 - If `ADMIN_EMAIL` / `ADMIN_PASSWORD` are set in `.env`, that account is created.
-- Otherwise it creates `admin@vyra.local` with a random password, prints the
-  password once in the relay log, and writes it to
-  `/var/lib/vyra/relay/first-run-admin.txt` inside the `relay_data` volume
-  (mode 0600).
+- Otherwise it creates `admin@vyra.local` with a random password and writes it
+  to `/var/lib/vyra/relay/first-run-admin.txt` inside the `relay_data` volume
+  (mode 0600). It is never printed to the log.
 
 ```bash
-docker compose logs relay | grep -i bootstrap
 docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt
 ```
 
@@ -284,6 +282,91 @@ produced a 12 s clip from six 2 s segments). And the cache is memory-of-the-mome
 an event older than `CLIP_CACHE_SECONDS` that the relay did not see live, and
 anything from before a relay restart, has no segments left to cut.
 
+## Security
+
+What this box does to protect itself, and what you have to set.
+
+**Both secrets are required.** `JWT_SECRET` signs session tokens and the signed
+snapshot/clip URLs, so a placeholder makes both forgeable: the relay refuses to
+start with the old `change-me-in-production` value, with an empty one, or with
+anything shorter than 16 characters.
+
+```bash
+openssl rand -hex 32        # JWT_SECRET
+```
+
+`WORKER_SECRET` authenticates three hops: a
+worker registering with the relay, the relay-side adapter registering with the
+engine, and a Python worker registering with the engine. It must be at least 16
+characters and cannot be the old `change-me` placeholder: the relay, the engine
+and the adapter all refuse to start without a real one.
+
+```bash
+openssl rand -hex 24        # put the result in .env as WORKER_SECRET
+```
+
+If you are upgrading an existing install, add `WORKER_SECRET` to `.env` before
+you pull: Compose now stops with "set WORKER_SECRET in .env" rather than
+defaulting, and the relay, engine and adapter exit on the placeholder. Set the
+same value in every service; Compose passes it to all of them.
+
+**WebSocket origins are checked.** `DASHBOARD_URL` is the default allowlist;
+`ALLOWED_ORIGINS` adds more (comma separated, `scheme://host[:port]`). A browser
+origin that is not on the list is rejected on `/client/connect`,
+`/node/connect` and `/worker/connect`. A connection with no `Origin` header at
+all is a native client (node agent, worker, curl) and is allowed, but it still
+has to authenticate: the worker socket now demands `WORKER_SECRET` in its
+registration frame, and the engine rejects an `i_am_server` registration without
+it.
+
+**Camera passwords are encrypted at rest.** With `CREDENTIAL_KEY` set, every
+camera password is stored as AES-256-GCM ciphertext (`enc:v1:...`) and decrypted
+only in memory when the relay builds an RTSP URL. Without the key the relay
+still runs and still reads rows written by an older build, but it refuses to
+save a new camera password rather than writing one in the clear: creating or
+editing a camera answers with an error naming `CREDENTIAL_KEY`.
+
+```bash
+openssl rand -base64 32       # put the result in .env as CREDENTIAL_KEY
+```
+
+Upgrading: set `CREDENTIAL_KEY`, restart, and the relay re-encrypts every
+plaintext camera row on startup and logs how many it rewrote. Keep the key: a
+stored password cannot be decrypted without it, and losing it means re-entering
+each camera's password. Changing the key has the same effect.
+
+**Snapshot and clip URLs are signed, not token-bearing.** The session JWT is no
+longer accepted in a query string, so it cannot leak into access logs, browser
+history or referrers. Instead the dashboard asks the relay for a URL for one
+object and gets a link that carries an expiry and an HMAC over that object's
+kind and path:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"snapshot","path":"2026-02-11/snapshot_ab12.jpg"}' \
+  http://localhost:8020/storage/sign
+# {"url":"/storage/snapshots/2026-02-11/snapshot_ab12.jpg?exp=...&sig=...","expires_at":"..."}
+```
+
+A signed URL is valid for 10 minutes, works only for the object it names, and
+cannot be replayed against a clip or another snapshot. The signing key is
+derived from `JWT_SECRET`, so rotating that secret invalidates every signed URL.
+`GET /storage/snapshots/...` and `GET /storage/clips/...` still accept a normal
+`Authorization` header for curl and API clients. Both now send
+`Cache-Control: private`, so no shared cache holds a snapshot.
+
+If you had bookmarked a snapshot URL with `?token=`, it will 401 now: reload the
+dashboard, which mints a fresh signed URL. The alert webhook payload carries the
+relative snapshot path and no credential, so a webhook receiver needs its own
+way in (a session or a `/storage/sign` call) to fetch the image.
+
+**The first-run admin password is never logged.** On a fresh database the relay
+writes it to `<APP_DIR>/first-run-admin.txt` (mode 0600) and logs only the path.
+If that file cannot be written the relay refuses to start, rather than creating
+an account whose password nobody can read. Read it, then delete it, or set
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` before the first start and skip the file
+entirely.
+
 ## Retention
 
 The box deletes what it no longer needs on a timer, and on demand:
@@ -328,10 +411,12 @@ value. The important ones:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `JWT_SECRET` | `change-me-in-production` | Signs session tokens. Set it. |
-| `WORKER_SECRET` | `change-me` | Shared secret between engine and workers. Set it. |
+| `JWT_SECRET` | none (required) | Signs session tokens and the signed media URLs. At least 16 characters; the relay refuses to start without it. |
+| `WORKER_SECRET` | none (required) | Shared secret between relay, engine and workers. At least 16 characters; the relay and engine refuse to start without it. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | empty | First-run account; only used on an empty database |
 | `SIGNUP_ENABLED` | `false` | Allow `POST /auth/register` |
+| `ALLOWED_ORIGINS` | empty | Extra WebSocket origins, comma separated; `DASHBOARD_URL` is always allowed |
+| `CREDENTIAL_KEY` | empty | Encrypts camera passwords at rest. Empty means camera passwords cannot be saved |
 | `DEFAULT_PROCESSING_FPS` | `5` | Detection rate for new cameras (1 – 60) |
 | `CV_FRAME_BATCH_SIZE` | `4` | Frames per dispatch |
 | `SNAPSHOT_RETENTION_DAYS` | `7` | Snapshot retention, enforced by the sweep |
@@ -409,10 +494,11 @@ this already.
 `-tags sqlite_fts5`. Knowledge-base search falls back to `LIKE` until you
 rebuild with the tag.
 
-**No account to log in with** — the bootstrap only runs on an empty database.
-Check `docker compose logs relay | grep -i bootstrap`, or delete the
-`relay_data` volume and start again with `ADMIN_EMAIL` and `ADMIN_PASSWORD`
-set.
+**No account to log in with:** The bootstrap only runs on an empty database.
+To retrieve the generated first-run password, read the mode-0600 file with
+`docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt`, or
+delete the `relay_data` volume and start again with `ADMIN_EMAIL` and
+`ADMIN_PASSWORD` set.
 
 **Cameras drop frames** — lower `processing_fps` for that camera (1 – 5 on
 CPU), or lower `OBJECT_DET_IMG_SIZE` to 480.
@@ -452,8 +538,9 @@ These are known and not fixed in this tree:
 - A clip needs the relay to have been recording when the event happened: events
   from before a restart, or older than the segment cache, have no clip.
 - Single-user ownership: no roles, teams or per-camera sharing.
-- Camera credentials are stored in plaintext in SQLite, and snapshot URLs carry
-  the session token in the query string. Run this on a trusted network.
+- There is no per-user authorization on snapshots and clips beyond "signed in":
+  any signed-in account can fetch any camera's evidence. Roles and per-camera
+  sharing are still open.
 
 ## License
 

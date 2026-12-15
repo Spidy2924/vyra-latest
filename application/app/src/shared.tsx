@@ -37,6 +37,50 @@ const BASE_URL = resolveBaseURL();
 export const relay = (path: string) => new URL(path, BASE_URL).href
 
 
+// ── Signed media URLs ────────────────────────────────────────────────────────
+// <img> tags cannot send an Authorization header, and putting the session token
+// in a URL leaks it into logs, history and referrers. The relay mints a
+// short-lived signature for one object instead; we cache it until it nears
+// expiry and then ask again.
+type SignedMedia = { url: string; expiresAt: number };
+
+const [signedMedia, setSignedMedia] = createSignal<Record<string, SignedMedia>>({});
+const signedMediaPending = new Set<string>();
+
+export const signedMediaUrl = (kind: 'snapshot' | 'clip', rawPath: string): string => {
+  const path = String(rawPath || '')
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/^storage\/(snapshots|clips)\//, '');
+  if (!path) return '';
+  const key = `${kind}:${path}`;
+  const hit = signedMedia()[key];
+  if (hit && hit.expiresAt - 30_000 > Date.now()) return relay(hit.url);
+  if (!signedMediaPending.has(key)) {
+    signedMediaPending.add(key);
+    void (async () => {
+      try {
+        const res = await relayFetch('/storage/sign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, path })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.url) {
+          const expiresAt = data.expires_at ? Date.parse(data.expires_at) : Date.now() + 5 * 60_000;
+          setSignedMedia((prev) => ({ ...prev, [key]: { url: data.url, expiresAt } }));
+        }
+      } catch {
+        // leave it unsigned; the next render retries
+      } finally {
+        signedMediaPending.delete(key);
+      }
+    })();
+  }
+  return '';
+};
+
 // JWT token management
 const TOKEN_KEY = 'auth_token';
 

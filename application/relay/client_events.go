@@ -80,7 +80,11 @@ func NewClientEventRegistry(agentTable *AgentTable, agentRegistry *AgentRegistry
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
 			CheckOrigin: func(r *http.Request) bool {
-				return true // TODO: Add origin validation for production
+				allowed := OriginAllowed(r, cfg.AllowedOrigins)
+				if !allowed {
+					log.Printf("[ClientEvents] Rejected WebSocket origin %q", r.Header.Get("Origin"))
+				}
+				return allowed
 			},
 		},
 	}

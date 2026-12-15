@@ -26,6 +26,7 @@ import {
   fetchLLMWorkerStatus,
   setTab,
   relay,
+  signedMediaUrl,
   getToken,
   type AgentEvent,
   type AIQueryEvent,
@@ -318,21 +319,8 @@ const TabSearch: Component<TabSearchProps> = (props) => {
     const path = String(rawPath || '').trim();
     if (!path) return null;
 
-    let baseUrl = '';
-    if (/^https?:\/\//i.test(path)) {
-      baseUrl = path;
-    } else {
-      const storageMarker = '/storage/snapshots/';
-      const markerPos = path.indexOf(storageMarker);
-      if (markerPos >= 0) baseUrl = relay(path.slice(markerPos));
-      else if (path.startsWith('/')) baseUrl = relay(path);
-      else baseUrl = relay(`/storage/snapshots/${path.replace(/^\/+/, '')}`);
-    }
-
-    const token = getToken();
-    if (!token) return baseUrl;
-    const sep = baseUrl.includes('?') ? '&' : '?';
-    return `${baseUrl}${sep}token=${encodeURIComponent(token)}`;
+    if (/^https?:\/\//i.test(path)) return path;
+    return signedMediaUrl('snapshot', path);
   };
 
   const sanitizeAiAnswer = (input: string) => {

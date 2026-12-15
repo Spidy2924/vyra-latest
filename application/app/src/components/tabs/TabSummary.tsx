@@ -2,6 +2,7 @@ import { Component, For, Show, createMemo, createSignal, onMount } from 'solid-j
 import {
   fetchDailySummary,
   relay,
+  signedMediaUrl,
   getToken,
   type DailySummary,
   type DailySummaryIncident,
@@ -13,11 +14,7 @@ const localDateStr = (d = new Date()) =>
 
 const todayStr = () => localDateStr();
 
-const buildSnapshotUrl = (path: string) => {
-  const base = relay(`/storage/snapshots/${path}`);
-  const token = getToken();
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
-};
+const buildSnapshotUrl = (path: string) => signedMediaUrl('snapshot', path);
 
 const humanizeLabel = (label: string) =>
   label.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());

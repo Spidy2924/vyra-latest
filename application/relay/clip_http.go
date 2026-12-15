@@ -40,6 +40,7 @@ func serveClipFile(w http.ResponseWriter, r *http.Request, full string) {
 		http.Error(w, "Clip not found", http.StatusNotFound)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, max-age=300")
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	if r.URL.Query().Get("download") != "" {

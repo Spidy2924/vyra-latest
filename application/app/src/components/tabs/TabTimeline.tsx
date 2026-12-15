@@ -20,6 +20,7 @@ import {
   persons,
   queryAI,
   relay,
+  signedMediaUrl,
   reviewTimelineMoment,
   splitTimelineMoments,
   subscribeToAgentEvents,
@@ -66,24 +67,9 @@ const localDateISO = () => {
   return new Date(now.getTime() - offsetMs).toISOString().slice(0, 10);
 };
 
-const buildSnapshotUrl = (path: string) => {
-  const clean = String(path || '').trim();
-  if (!clean) return '';
-  let base = '';
-  if (/^https?:\/\//i.test(clean)) {
-    base = clean;
-  } else {
-    const marker = '/storage/snapshots/';
-    const markerPos = clean.indexOf(marker);
-    if (markerPos >= 0) base = relay(clean.slice(markerPos));
-    else if (clean.startsWith('/')) base = relay(clean);
-    else base = relay(`/storage/snapshots/${clean.replace(/^\/+/, '')}`);
-  }
-  const token = getToken();
-  if (!token) return base;
-  const sep = base.includes('?') ? '&' : '?';
-  return `${base}${sep}token=${encodeURIComponent(token)}`;
-};
+// Snapshot URLs are signed by the relay for one object, so no session token
+// goes into an <img src>.
+const buildSnapshotUrl = (path: string) => signedMediaUrl('snapshot', path);
 
 const unknownLabel = (globalPersonId: string) => {
   const id = String(globalPersonId || '').trim();

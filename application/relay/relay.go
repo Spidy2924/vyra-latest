@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -60,7 +61,8 @@ type Relay struct {
 	retention *RetentionService
 
 	// Event clips: rolling fMP4 segment cache plus ffmpeg -c copy cuts
-	clips *ClipService
+	clips      *ClipService
+	signedURLs *signedURLSigner
 
 	// Shared cross-camera person identity service (recognized + unknown IDs)
 	personIdentityService *PersonIdentityService
@@ -122,6 +124,18 @@ func NewRelay() *Relay {
 		lastDropCount:       make(map[string]uint64),
 		vlmTriggerCooldowns: make(map[string]time.Time),
 		metrics:             NewRuntimeMetrics(),
+	}
+
+	// Camera passwords are encrypted at rest when CREDENTIAL_KEY is set. Without
+	// it the table still reads legacy plaintext rows but refuses to store a new
+	// password, rather than quietly writing one in the clear.
+	relay.signedURLs = newSignedURLSigner(config.JWTSecret)
+	logSignedURLState(relay.signedURLs)
+
+	box, boxErr := NewSecretBoxFromEnv()
+	logCredentialKeyState(box, boxErr)
+	if boxErr == nil {
+		relay.cameraTable.SetSecretBox(box)
 	}
 
 	if err := relay.agentTable.MigrateLegacyFaceAgents(); err != nil {
@@ -398,6 +412,14 @@ func (r *Relay) initializeCV() {
 
 	// Worker registry (event bus first)
 	r.cvWorkerRegistry = cv.NewCVWorkerRegistry(r.cvEventBus, nil)
+	r.cvWorkerRegistry.SetSharedSecret(r.config.WorkerSecret)
+	r.cvWorkerRegistry.SetOriginCheck(func(req *http.Request) bool {
+		allowed := OriginAllowed(req, r.config.AllowedOrigins)
+		if !allowed {
+			log.Printf("[Relay] Rejected worker WebSocket origin %q", req.Header.Get("Origin"))
+		}
+		return allowed
+	})
 
 	// Storage manager
 	r.storageManager = cv.NewStorageManager(config.StorageDir, r.cvWorkerRegistry)
@@ -972,6 +994,15 @@ func (r *Relay) ListNodes() []string {
 // Services returns the service registry
 func (r *Relay) Services() *ServiceRegistry {
 	return r.services
+}
+
+// EncryptLegacyCameraPasswords rewrites plaintext camera passwords with the
+// relay's configured credential key. It is a no-op when no key is set.
+func (r *Relay) EncryptLegacyCameraPasswords() (int, error) {
+	if r == nil || r.cameraTable == nil {
+		return 0, nil
+	}
+	return r.cameraTable.EncryptLegacyPasswords()
 }
 
 // GetDB returns the database

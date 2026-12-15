@@ -50,10 +50,14 @@ func (r *Relay) handleNodeWebSocket(w http.ResponseWriter, req *http.Request) {
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  65536, // 64 KB — needed for high-res (720p+) stream throughput
 		WriteBufferSize: 65536,
-		CheckOrigin: func(r *http.Request) bool {
-			// TODO: Add origin validation for production
-			// For now, allow all origins since nodes connect directly
-			return true
+		CheckOrigin: func(req *http.Request) bool {
+			// Nodes are native clients and send no Origin; a browser origin must
+			// be on the allowlist.
+			allowed := OriginAllowed(req, r.config.AllowedOrigins)
+			if !allowed {
+				log.Printf("[Relay] Rejected node WebSocket origin %q", req.Header.Get("Origin"))
+			}
+			return allowed
 		},
 	}
 

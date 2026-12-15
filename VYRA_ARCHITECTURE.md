@@ -1330,7 +1330,7 @@ Core streaming component used in BirdEye grid and fullscreen overlay.
 | `DASHBOARD_URL`                    | *required*                   | Frontend URL                                   |
 | `AUTO_REQUEST_REALTIME_STREAM`     | true                         | Auto-start streams on node connect             |
 | `SNAPSHOT_RETENTION_DAYS`          | 7                            | Snapshot cleanup (not currently active)        |
-| `JWT_SECRET`                       | "change-me-in-production"    | JWT signing key                                |
+| `JWT_SECRET`                       | (required, no default)       | JWT signing key; also signs media URLs         |
 | `DEV_IMPERSONATE`                  | ""                           | Dev mode impersonation                         |
 | `VYRA_ROOT`                        | ""                           | Project root (empty = disable ProcessManager)  |
 | `WORKER_SECRET`                    | ""                           | Shared secret for worker auth                  |

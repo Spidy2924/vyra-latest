@@ -31,9 +31,10 @@ ENV APP_DIR=/var/lib/vyra/relay \
     DASHBOARD_URL=http://localhost:5173 \
     AUTO_REQUEST_REALTIME_STREAM=true \
     SNAPSHOT_RETENTION_DAYS=7 \
-    JWT_SECRET=change-me-in-production \
-    SIGNUP_ENABLED=false \
-    WORKER_SECRET=change-me
+    SIGNUP_ENABLED=false
+# JWT_SECRET and WORKER_SECRET are deliberately not defaulted here: the relay
+# refuses to start with a placeholder, so the image cannot come up with a
+# known signing key. Set both in .env (see .env.example).
 
 WORKDIR /app
 COPY --from=builder /out/relay /usr/local/bin/relay

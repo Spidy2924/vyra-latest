@@ -89,6 +89,15 @@ func main() {
 		log.Fatalf("[Main] %v", err)
 	}
 
+	// Rewrite any camera password still stored in the clear. This is a no-op
+	// when CREDENTIAL_KEY is unset (the table keeps the plaintext row and refuses
+	// new writes) or when every row is already ciphertext.
+	if migrated, err := r.EncryptLegacyCameraPasswords(); err != nil {
+		log.Printf("[Main] WARNING: could not encrypt existing camera passwords: %v", err)
+	} else if migrated > 0 {
+		log.Printf("[Main] Encrypted %d existing camera password(s) at rest", migrated)
+	}
+
 	// Create mock node for dev mode (for testing UI with impersonation)
 	if config.DevImpersonate != "" && devUser != nil {
 		nodeTable := relay.NewNodeTable(r.GetDB().DB)
@@ -205,8 +214,8 @@ func deleteDatabase() {
 //
 // Signups are disabled by default, so without this a clean database has no
 // account anyone can log into. ADMIN_EMAIL / ADMIN_PASSWORD drive it when set;
-// otherwise a random password is generated, written to
-// <APP_DIR>/first-run-admin.txt (0600) and printed once in the log.
+// otherwise a random password is generated and written to
+// <APP_DIR>/first-run-admin.txt (0600). It is never logged.
 func bootstrapFirstAdmin(authStore *relay.AuthStore, config *relay.Config) error {
 	count, err := authStore.CountUsers()
 	if err != nil {
@@ -237,13 +246,17 @@ func bootstrapFirstAdmin(authStore *relay.AuthStore, config *relay.Config) error
 		"VYRA first-run admin\nemail: %s\npassword: %s\n\nStore this password somewhere safe, then delete this file.\nTo choose your own instead, set ADMIN_EMAIL and ADMIN_PASSWORD before the first start.\n",
 		user.Email, generatedPassword,
 	)
+	// The password goes to the file and nowhere else: not the log, not stdout.
+	// A relay that logged it would leak the first admin credential into every
+	// log shipper and container journal on the box.
 	if err := os.WriteFile(credentialsPath, []byte(body), 0600); err != nil {
-		log.Printf("[Bootstrap] WARNING: could not write %s: %v", credentialsPath, err)
+		return fmt.Errorf(
+			"generated a first-run admin password but could not write it to %s: %w\n"+
+				"Fix the permissions on APP_DIR, or set ADMIN_EMAIL and ADMIN_PASSWORD "+
+				"before the first start to choose the password yourself",
+			credentialsPath, err)
 	}
-	log.Printf("[Bootstrap] ============================================================")
-	log.Printf("[Bootstrap] Generated admin password: %s", generatedPassword)
-	log.Printf("[Bootstrap] Also saved to %s", credentialsPath)
-	log.Printf("[Bootstrap] ============================================================")
+	log.Printf("[Bootstrap] Generated admin password written to %s (0600). Read it there, then delete the file.", credentialsPath)
 	return nil
 }
 

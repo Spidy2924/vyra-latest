@@ -29,7 +29,8 @@ x-worker-common: &worker-common
   environment: &worker-common-env
     BACKEND_WS_URL: ws://engine:5000/ws
     RELAY_HTTP_BASE: http://relay:8020
-    WORKER_SECRET: ${WORKER_SECRET:-change-me}
+    # Required. Generate with: openssl rand -hex 24
+    WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
     PYTHONUNBUFFERED: "1"
 
 services:
@@ -61,15 +62,21 @@ services:
       ALERT_RETENTION_DAYS: ${ALERT_RETENTION_DAYS:-30}
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
       RETENTION_SWEEP_INTERVAL_MINUTES: ${RETENTION_SWEEP_INTERVAL_MINUTES:-360}
+      # Encrypts camera passwords at rest. Empty means camera passwords cannot
+      # be saved (openssl rand -base64 32). Existing plaintext rows are
+      # re-encrypted on the next start once this is set.
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:-}
       CLIPS_ENABLED: ${CLIPS_ENABLED:-true}
       CLIP_SEGMENT_SECONDS: ${CLIP_SEGMENT_SECONDS:-2}
       CLIP_CACHE_SECONDS: ${CLIP_CACHE_SECONDS:-120}
       CLIP_CACHE_MAX_MB: ${CLIP_CACHE_MAX_MB:-512}
       CLIP_PRE_SECONDS: ${CLIP_PRE_SECONDS:-15}
       CLIP_POST_SECONDS: ${CLIP_POST_SECONDS:-45}
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      # Required. Generate with: openssl rand -hex 32
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-false}
-      WORKER_SECRET: ${WORKER_SECRET:-change-me}
+      # Required. Generate with: openssl rand -hex 24
+    WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
       # First-run admin. Used only while the database has no account; if
       # ADMIN_PASSWORD is empty a random password is generated and printed once.
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}

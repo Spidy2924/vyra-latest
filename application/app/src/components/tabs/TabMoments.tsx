@@ -13,6 +13,7 @@ import {
   fetchEventsForDate,
   setTab,
   relay,
+  signedMediaUrl,
   getToken,
   type AgentEvent
 } from '../../shared';
@@ -27,22 +28,29 @@ interface MomentWithSnapshot extends AgentEvent {
 
 // ── Snapshot URL builder ─────────────────────────────────────────────────────
 // <img> tags cannot set Authorization headers, so we pass the JWT as a query param.
-const buildSnapshotUrl = (path: string) => {
-  const base = relay(`/storage/snapshots/${path}`);
-  const token = getToken();
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+const buildSnapshotUrl = (path: string) => signedMediaUrl('snapshot', path);
+
+// Resolve the snapshot at render time, not at ingest time: signed URLs arrive
+// asynchronously, so a URL baked into the event object at ingest would stay
+// empty forever.
+const snapshotPathOf = (e: AgentEvent) => {
+  const md: any = (e.metadata as any) || {};
+  const data: any = (e.data as any) || {};
+  return md.snapshot_path || data.snapshot_path || '';
+};
+const snapshotUrlOf = (e: AgentEvent) => {
+  const path = snapshotPathOf(e);
+  if (path) return buildSnapshotUrl(path);
+  return (e as MomentWithSnapshot).snapshot_url || '';
 };
 
 // ── Clip helpers ─────────────────────────────────────────────────────────────
 // A clip is cut after the event window closes, so an event can arrive before its
 // clip exists. metadata.clip_path is filled in when the cut lands.
 const buildClipUrl = (path: string, download = false) => {
-  const base = relay(`/storage/clips/${path}`);
-  const token = getToken();
-  const q = new URLSearchParams();
-  if (token) q.set('token', token);
-  if (download) q.set('download', '1');
-  return q.toString() ? `${base}?${q.toString()}` : base;
+  const signed = signedMediaUrl('clip', path);
+  if (!signed || !download) return signed;
+  return `${signed}&download=1`;
 };
 
 const clipMeta = (e: AgentEvent) => {
@@ -726,14 +734,14 @@ const TabMoments: Component = () => {
                         </span>
                       </div>
 
-                      <div class={`mt-3 grid gap-4 ${e.snapshot_url ? 'md:grid-cols-[220px_minmax(0,1fr)]' : 'grid-cols-1'}`}>
-                        <Show when={e.snapshot_url}>
+                      <div class={`mt-3 grid gap-4 ${snapshotUrlOf(e) ? 'md:grid-cols-[220px_minmax(0,1fr)]' : 'grid-cols-1'}`}>
+                        <Show when={snapshotUrlOf(e)}>
                           <button
                             class="relative group/thumb rounded-xl overflow-hidden border border-neu-750 hover:border-violet-500/60 transition-colors h-[132px] md:h-[148px]"
-                            onClick={() => setViewingImage(e.snapshot_url!)}
+                            onClick={() => setViewingImage(snapshotUrlOf(e))}
                           >
                             <img
-                              src={e.snapshot_url}
+                              src={snapshotUrlOf(e)}
                               alt="Snapshot"
                               class="w-full h-full object-cover"
                               loading="lazy"

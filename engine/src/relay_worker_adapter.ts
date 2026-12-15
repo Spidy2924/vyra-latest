@@ -42,6 +42,10 @@ const IS_BBOX_WORKER = BBOX_WORKER_TYPES.has(ENGINE_WORKER_TYPE);
 const ENGINE_WS_URL = process.env.ENGINE_WS_URL ?? "ws://localhost:5000/ws";
 const ENGINE_VERSION = process.env.ENGINE_VERSION ?? "1.0.1";
 const ENGINE_TOKEN = process.env.ENGINE_TOKEN ?? "";
+// The relay, the engine and the workers share one secret. The adapter presents
+// it on both hops: to the relay when it registers as a worker, and to the engine
+// when it registers as a server.
+const WORKER_SECRET = (process.env.WORKER_SECRET ?? "").trim();
 
 // For real-time bbox: 1 frame per job = fastest turnaround (result emitted immediately).
 // Higher values batch more frames but delay first result.
@@ -306,7 +310,8 @@ function ensureEngineConnection() {
     log("Connected to engine", ENGINE_WS_URL);
 
     const reg: any = { type: "i_am_server", version: ENGINE_VERSION };
-    if (ENGINE_TOKEN) reg.token = ENGINE_TOKEN;
+    // The engine now requires this; ENGINE_TOKEN is only an override.
+    reg.token = ENGINE_TOKEN || WORKER_SECRET;
 
     try {
       engineWs!.send(encode(reg));
@@ -397,7 +402,7 @@ function ensureRelayConnection() {
 
   relayWs.onopen = () => {
     log("Connected to relay", RELAY_WS_URL);
-    relayWs!.send(JSON.stringify({ type: "register", data: { worker_id: WORKER_ID } }));
+    relayWs!.send(JSON.stringify({ type: "register", data: { worker_id: WORKER_ID, secret: WORKER_SECRET } }));
   };
 
   relayWs.onmessage = (ev) => {
@@ -1300,6 +1305,17 @@ async function handleEngineWorkerResponse(msg: EngineToServer) {
 }
 
 // --- boot ---
+// Refuse to run without a real shared secret: an adapter that cannot
+// authenticate would either be rejected by the relay and the engine, or (worse,
+// on an older build) connect unauthenticated.
+if (!WORKER_SECRET || WORKER_SECRET.toLowerCase() === "change-me" || WORKER_SECRET.length < 16) {
+  err(
+    "WORKER_SECRET is missing, the 'change-me' placeholder, or shorter than 16 characters. " +
+      "Set it to the same value the relay and the engine use (openssl rand -hex 24).",
+  );
+  process.exit(1);
+}
+
 ensureRelayConnection();
 ensureEngineConnection();
 const inFlightWatchdog = setInterval(checkInFlightTimeouts, 1000);

@@ -61,6 +61,16 @@ async function handle_register(props: {
             return;
         }
 
+        // A server (the relay-side adapter) must present the shared secret.
+        // Without this, anyone who can reach the engine port could register as
+        // a server and receive or inject frames.
+        const expected = process.env.WORKER_SECRET ?? "";
+        if (!expected || decoded.token !== expected) {
+            console.error("Invalid or missing token from server registration.");
+            ws.close(1008, "invalid WORKER_SECRET");
+            return;
+        }
+
         logger.info({
             event: 'server_registration',
             c_id: client.id

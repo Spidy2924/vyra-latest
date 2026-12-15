@@ -137,19 +137,18 @@ func requireAuth(w http.ResponseWriter, r *http.Request, cfg *Config, authStore 
 		}
 	}
 
-	// Normal JWT authentication — check Authorization header first,
-	// then ?token= query param (needed for <img src> URLs that cannot send headers).
-	var tokenString string
-	if authHeader := r.Header.Get("Authorization"); authHeader != "" {
-		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
-		if tokenString == authHeader {
-			http.Error(w, "Invalid authorization header format", http.StatusUnauthorized)
-			return 0, http.ErrNoCookie
-		}
-	} else if qToken := r.URL.Query().Get("token"); qToken != "" {
-		tokenString = qToken
-	} else {
+	// Normal JWT authentication, from the Authorization header only. A session
+	// token in the query string is refused: it used to be accepted for <img>
+	// URLs, which leaked it into logs, history and referrers. Byte URLs use
+	// signed per-object URLs instead (see signed_url.go).
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
 		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return 0, http.ErrNoCookie
+	}
+	tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+	if tokenString == authHeader {
+		http.Error(w, "Invalid authorization header format", http.StatusUnauthorized)
 		return 0, http.ErrNoCookie
 	}
 

@@ -95,7 +95,9 @@ services:
     command: ["uv", "run", "--no-sync", "python", "/opt/mock/mock_worker.py"]
     environment:
       BACKEND_WS_URL: ws://engine:5000/ws
-      WORKER_SECRET: ${WORKER_SECRET:-change-me}
+      WORKER_SECRET: ${WORKER_SECRET:?run ./demo/run-demo.sh, or set WORKER_SECRET (openssl rand -hex 24)}
+      JWT_SECRET: ${JWT_SECRET:?run ./demo/run-demo.sh, or set JWT_SECRET (openssl rand -hex 32)}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:-}
       WORKER_TYPE: ppe_detection
       MAX_LATENCY_MS: "500"
       MAX_BATCH_SIZE: "4"

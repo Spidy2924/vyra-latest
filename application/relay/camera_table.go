@@ -33,7 +33,8 @@ type Camera struct {
 
 // CameraTable handles camera data access
 type CameraTable struct {
-	db *sql.DB
+	db  *sql.DB
+	box *SecretBox
 }
 
 const (
@@ -90,6 +91,82 @@ func NewCameraTable(db *sql.DB) *CameraTable {
 	return &CameraTable{db: db}
 }
 
+// SetSecretBox installs the credential cipher. Without one the table refuses to
+// store a password rather than writing it in the clear.
+func (t *CameraTable) SetSecretBox(box *SecretBox) {
+	t.box = box
+}
+
+// sealPassword encrypts a password for storage. It returns ErrNoCredentialKey
+// when no key is configured, which callers surface to the API user.
+func (t *CameraTable) sealPassword(password string) (string, error) {
+	if password == "" {
+		return "", nil
+	}
+	if t.box == nil {
+		return "", ErrNoCredentialKey
+	}
+	return t.box.Seal(password)
+}
+
+// openPassword decrypts a scanned row in place. A row that cannot be decrypted
+// leaves the password empty and logs, so the camera fails to authenticate
+// instead of handing ciphertext to an RTSP client.
+func (t *CameraTable) openPassword(c *Camera) {
+	if c == nil || c.AuthPassword == "" {
+		return
+	}
+	plain, err := t.box.Open(c.AuthPassword)
+	if err != nil {
+		log.Printf("[Camera] Could not decrypt the stored password for camera %s (%s): %v", c.Name, c.ID, err)
+		c.AuthPassword = ""
+		return
+	}
+	c.AuthPassword = plain
+}
+
+// EncryptLegacyPasswords rewrites plaintext camera passwords as ciphertext. It
+// runs once at startup and is a no-op when every row is already encrypted or
+// when no key is configured.
+func (t *CameraTable) EncryptLegacyPasswords() (int, error) {
+	if t.box == nil {
+		return 0, nil
+	}
+	rows, err := t.db.Query(`SELECT id, auth_password FROM cameras WHERE auth_password != ''`)
+	if err != nil {
+		return 0, fmt.Errorf("list camera credentials: %w", err)
+	}
+	type row struct{ id, password string }
+	var pending []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.password); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan camera credential: %w", err)
+		}
+		if !IsEncrypted(r.password) {
+			pending = append(pending, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	updated := 0
+	for _, r := range pending {
+		sealed, err := t.box.Seal(r.password)
+		if err != nil {
+			return updated, fmt.Errorf("encrypt camera %s: %w", r.id, err)
+		}
+		if _, err := t.db.Exec(`UPDATE cameras SET auth_password = ? WHERE id = ?`, sealed, r.id); err != nil {
+			return updated, fmt.Errorf("update camera %s: %w", r.id, err)
+		}
+		updated++
+	}
+	return updated, nil
+}
+
 // CreateCamera creates a new camera and returns it.
 // managedNodeID may be empty (camera unassigned).
 func (t *CameraTable) CreateCamera(name, cameraType, addr string, port int, path, authUsername, authPassword string, userID int64) (*Camera, error) {
@@ -106,9 +183,14 @@ func (t *CameraTable) CreateCameraWithNode(name, cameraType, addr string, port i
 		nodeIDVal = sql.NullString{String: managedNodeID, Valid: true}
 	}
 
-	_, err := t.db.Exec(
+	storedPassword, err := t.sealPassword(authPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = t.db.Exec(
 		"INSERT INTO cameras (id, name, type, addr, port, path, auth_username, auth_password, processing_fps, vlm_fps, user_id, managed_node_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, name, cameraType, addr, port, path, authUsername, authPassword, defaultProcessingFPS(), defaultVLMFPS, userID, nodeIDVal, now,
+		id, name, cameraType, addr, port, path, authUsername, storedPassword, defaultProcessingFPS(), defaultVLMFPS, userID, nodeIDVal, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert camera: %w", err)
@@ -152,7 +234,7 @@ func (t *CameraTable) GetCamerasByUser(userID int64) ([]*Camera, error) {
 		return nil, fmt.Errorf("query cameras: %w", err)
 	}
 	defer rows.Close()
-	cameras, err := scanCameras(rows)
+	cameras, err := t.scanCameras(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +253,7 @@ func (t *CameraTable) GetAllCameras() ([]*Camera, error) {
 		return nil, fmt.Errorf("query all cameras: %w", err)
 	}
 	defer rows.Close()
-	cameras, err := scanCameras(rows)
+	cameras, err := t.scanCameras(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +279,7 @@ func (t *CameraTable) GetCamerasByManagedNode(managedNodeID string) ([]*Camera, 
 		return nil, fmt.Errorf("query cameras by managed node: %w", err)
 	}
 	defer rows.Close()
-	cameras, err := scanCameras(rows)
+	cameras, err := t.scanCameras(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +298,7 @@ func (t *CameraTable) GetCameraByID(cameraID string) (*Camera, error) {
 	if err := row.Scan(&c.ID, &c.Name, &c.Type, &c.Addr, &c.Port, &c.Path, &c.ProcessingFPS, &c.VLMFPS, &c.AuthUsername, &c.AuthPassword, &c.UserID, &c.ManagedNodeID, &c.CreatedAt); err != nil {
 		return nil, fmt.Errorf("get camera by id: %w", err)
 	}
+	t.openPassword(&c)
 	nodeIDs, err := t.GetCameraNodeIDs(cameraID)
 	if err != nil {
 		return nil, err
@@ -421,9 +504,13 @@ func (t *CameraTable) SetCameraNodeAssignments(cameraID string, nodeIDs []string
 
 // UpdateCamera updates mutable camera fields and returns the updated camera
 func (t *CameraTable) UpdateCamera(id, name, addr string, port int, path, authUsername, authPassword string) (*Camera, error) {
-	_, err := t.db.Exec(
+	storedPassword, err := t.sealPassword(authPassword)
+	if err != nil {
+		return nil, err
+	}
+	_, err = t.db.Exec(
 		`UPDATE cameras SET name=?, addr=?, port=?, path=?, auth_username=?, auth_password=? WHERE id=?`,
-		name, addr, port, path, authUsername, authPassword, id,
+		name, addr, port, path, authUsername, storedPassword, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update camera: %w", err)
@@ -436,6 +523,7 @@ func (t *CameraTable) UpdateCamera(id, name, addr string, port int, path, authUs
 	if err != nil {
 		return nil, fmt.Errorf("reload camera: %w", err)
 	}
+	t.openPassword(&c)
 	c.ManagedNodeID = managedNodeID
 	c.NodeIDs, err = t.GetCameraNodeIDs(id)
 	if err != nil {
@@ -461,6 +549,7 @@ func (t *CameraTable) UpdateCameraFPS(id string, processingFPS, vlmFPS float64) 
 	if err != nil {
 		return nil, fmt.Errorf("reload camera fps: %w", err)
 	}
+	t.openPassword(&c)
 	c.ManagedNodeID = managedNodeID
 	c.NodeIDs, err = t.GetCameraNodeIDs(id)
 	if err != nil {
@@ -491,13 +580,14 @@ func (t *CameraTable) UserOwnsCamera(userID int64, cameraID string) bool {
 	return err == nil
 }
 
-func scanCameras(rows *sql.Rows) ([]*Camera, error) {
+func (t *CameraTable) scanCameras(rows *sql.Rows) ([]*Camera, error) {
 	var cameras []*Camera
 	for rows.Next() {
 		var c Camera
 		if err := rows.Scan(&c.ID, &c.Name, &c.Type, &c.Addr, &c.Port, &c.Path, &c.ProcessingFPS, &c.VLMFPS, &c.AuthUsername, &c.AuthPassword, &c.UserID, &c.ManagedNodeID, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan camera: %w", err)
 		}
+		t.openPassword(&c)
 		cameras = append(cameras, &c)
 	}
 	if err := rows.Err(); err != nil {

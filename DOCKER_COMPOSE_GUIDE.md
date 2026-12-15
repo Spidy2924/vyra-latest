@@ -11,12 +11,23 @@ person detector defaults to `yolov8n` at 640. Detection FPS, batch size and
 queue depth are set for CPU in `docker-compose.yml`; see "Running without a GPU"
 in the root README for the GPU values.
 
+## Required secrets
+`.env` must set `JWT_SECRET` (`openssl rand -hex 32`) and `WORKER_SECRET`
+(`openssl rand -hex 24`). The relay refuses to start with either missing or set
+to a placeholder. `CREDENTIAL_KEY` (`openssl rand -base64 32`) is needed to
+store camera passwords.
+
 ## First login
 The relay creates the first account on an empty database. Set `ADMIN_EMAIL` and
 `ADMIN_PASSWORD` in `.env`, or leave `ADMIN_PASSWORD` empty and read the
-generated password from `docker compose logs relay | grep -i bootstrap` (it is
-also written to `/var/lib/vyra/relay/first-run-admin.txt` in the `relay_data`
-volume). Signups stay disabled unless `SIGNUP_ENABLED=true`.
+generated password from `/var/lib/vyra/relay/first-run-admin.txt` in the
+`relay_data` volume (mode 0600). It is never written to the log:
+
+```bash
+docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt
+```
+
+Signups stay disabled unless `SIGNUP_ENABLED=true`.
 
 ## Start
 ```bash

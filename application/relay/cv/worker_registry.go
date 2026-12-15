@@ -2,6 +2,7 @@ package cv
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,8 @@ type CVWorkerRegistry struct {
 	storageManager *StorageManager
 	agentRegistry  AgentRegistry
 	upgrader       websocket.Upgrader
+	sharedSecret   string
+	originCheck    func(*http.Request) bool
 	db             AgentEventStorage
 	poolChangeHook func()
 
@@ -143,6 +146,9 @@ type WSMessage struct {
 
 type RegisterMessage struct {
 	WorkerID string `json:"worker_id"`
+	// Secret is the shared WORKER_SECRET. The relay refuses a registration
+	// without it, so an unauthenticated socket cannot post frames or events.
+	Secret string `json:"secret,omitempty"`
 }
 
 // NewCVWorkerRegistry creates a new worker registry.
@@ -154,8 +160,16 @@ func NewCVWorkerRegistry(eventBus *CVEventBus, storageManager *StorageManager) *
 		eventBus:       eventBus,
 		storageManager: storageManager,
 		dbWriteChan:    make(chan dbWriteRequest, 256),
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+	}
+
+	// The origin check reads registry.originCheck at upgrade time, so it can be
+	// installed after construction.
+	registry.upgrader = websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			if registry.originCheck == nil {
+				return true
+			}
+			return registry.originCheck(r)
 		},
 	}
 
@@ -166,6 +180,21 @@ func NewCVWorkerRegistry(eventBus *CVEventBus, storageManager *StorageManager) *
 	})
 
 	return registry
+}
+
+// SetSharedSecret sets the WORKER_SECRET a worker must present when it
+// registers. An empty secret leaves registration open, which only the tests do.
+func (r *CVWorkerRegistry) SetSharedSecret(secret string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sharedSecret = secret
+}
+
+// SetOriginCheck installs the WebSocket origin allowlist check.
+func (r *CVWorkerRegistry) SetOriginCheck(check func(*http.Request) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.originCheck = check
 }
 
 // dbWriter drains dbWriteChan and persists events sequentially in a dedicated
@@ -530,6 +559,18 @@ func (r *CVWorkerRegistry) HandleWebSocket(w http.ResponseWriter, req *http.Requ
 	var regMsg RegisterMessage
 	if err := json.Unmarshal(msg.Data, &regMsg); err != nil || regMsg.WorkerID == "" {
 		log.Printf("[CVWorkerRegistry] Invalid register message")
+		conn.Close()
+		return
+	}
+
+	r.mu.RLock()
+	secret := r.sharedSecret
+	r.mu.RUnlock()
+	if secret != "" && subtle.ConstantTimeCompare([]byte(regMsg.Secret), []byte(secret)) != 1 {
+		log.Printf("[CVWorkerRegistry] Rejected worker %q from %s: bad WORKER_SECRET", regMsg.WorkerID, req.RemoteAddr)
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid WORKER_SECRET"),
+			time.Now().Add(time.Second))
 		conn.Close()
 		return
 	}

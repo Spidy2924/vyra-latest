@@ -150,6 +150,18 @@ export function workerFlush(c: Client) {
 }
 
 
+// The engine will not start without a real shared secret: it authenticates both
+// the workers that register here and the relay-side adapter that registers as a
+// server. A placeholder would make every one of those checks meaningless.
+const WORKER_SECRET = (process.env.WORKER_SECRET ?? "").trim();
+if (!WORKER_SECRET || WORKER_SECRET.toLowerCase() === "change-me" || WORKER_SECRET.length < 16) {
+    console.error(
+        "WORKER_SECRET is missing, the 'change-me' placeholder, or shorter than 16 characters. " +
+            "Set it to the same value the relay uses (openssl rand -hex 24).",
+    );
+    process.exit(1);
+}
+
 const port = 5000;
 Bun.serve({
     port,

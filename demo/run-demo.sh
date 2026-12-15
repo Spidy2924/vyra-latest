@@ -35,11 +35,13 @@ if [ ! -f .env ]; then
   if command -v openssl >/dev/null 2>&1; then
     jwt=$(openssl rand -hex 32)
     worker=$(openssl rand -hex 32)
+    cred=$(openssl rand -base64 32 | tr -d '\n')
   else
     jwt=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     worker=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    cred=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
   fi
-  sed -i.bak "s|^JWT_SECRET=.*|JWT_SECRET=$jwt|; s|^WORKER_SECRET=.*|WORKER_SECRET=$worker|" .env
+  sed -i.bak "s|^JWT_SECRET=.*|JWT_SECRET=$jwt|; s|^WORKER_SECRET=.*|WORKER_SECRET=$worker|; s|^CREDENTIAL_KEY=.*|CREDENTIAL_KEY=$cred|" .env
   rm -f .env.bak
   if grep -q '^ADMIN_PASSWORD=$' .env; then
     sed -i.bak "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=vyra-demo-password|" .env
@@ -58,8 +60,8 @@ ADMIN_PASSWORD="$(env_value ADMIN_PASSWORD)"
 
 if [ -z "$ADMIN_PASSWORD" ]; then
   echo "[demo] ADMIN_PASSWORD is empty in .env."
-  echo "[demo] Either set one, or read the generated password from the relay log:"
-  echo "[demo]   docker compose logs relay | grep -i bootstrap"
+  echo "[demo] Either set one in .env, or read the generated password from the file"
+  echo "[demo] the relay writes on first run (it is never logged):"
   echo "[demo]   docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt"
   echo "[demo] Then put it in .env as ADMIN_PASSWORD and run this again."
   exit 1

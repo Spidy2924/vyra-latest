@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -693,7 +694,7 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+		if !requireMediaAccess(w, r, cfg, authStore, relay.signedURLs, "clip") {
 			return
 		}
 		handleGetClip(w, r, relay)
@@ -704,11 +705,19 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		_, err := requireAuth(w, r, cfg, authStore)
-		if err != nil {
+		if !requireMediaAccess(w, r, cfg, authStore, relay.signedURLs, "snapshot") {
 			return
 		}
 		handleGetSnapshot(w, r, relay)
+	})
+
+	// POST /storage/sign - mint a short-lived URL for one snapshot or clip, so
+	// the dashboard never has to put a session token in a URL.
+	mux.HandleFunc("/storage/sign", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleSignMediaURL(w, r, relay)
 	})
 
 	// POST /cv/upload-snapshot - Upload snapshot from workers (internal use)
@@ -1564,8 +1573,9 @@ func handleGetSnapshot(w http.ResponseWriter, r *http.Request, relay *Relay) {
 		return
 	}
 
-	// Serve file with caching headers
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	// Private media: never let a shared cache hold a snapshot. The URL itself is
+	// signed and short-lived, so a short private TTL is the most a browser keeps.
+	w.Header().Set("Cache-Control", "private, max-age=300")
 	w.Header().Set("Content-Type", "image/jpeg")
 	http.ServeFile(w, r, fullPath)
 
@@ -1702,6 +1712,10 @@ func handleCreateCamera(w http.ResponseWriter, r *http.Request, relay *Relay, us
 	)
 	if err != nil {
 		log.Printf("[HTTP] Failed to create camera: %v", err)
+		if errors.Is(err, ErrNoCredentialKey) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "Failed to create camera", http.StatusInternalServerError)
 		return
 	}

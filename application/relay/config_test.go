@@ -12,7 +12,9 @@ func setMinimalConfigEnv(t *testing.T) {
 	t.Setenv("RELAY_PORT", "9020")
 	t.Setenv("API_PORT", "8020")
 	t.Setenv("DASHBOARD_URL", "http://localhost:3000")
-	t.Setenv("JWT_SECRET", "test-secret")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	// WORKER_SECRET is required: the relay refuses the "change-me" placeholder.
+	t.Setenv("WORKER_SECRET", "0123456789abcdef0123456789abcdef")
 }
 
 func TestLoadConfigProcessPolicyDefaults(t *testing.T) {
@@ -85,5 +87,47 @@ func TestLoadConfigProcessPolicyOverrides(t *testing.T) {
 	}
 	if cfg.ProcessAutoScaleInterval != 2*time.Second {
 		t.Fatalf("expected PROCESS_AUTO_SCALE_INTERVAL 2s, got %v", cfg.ProcessAutoScaleInterval)
+	}
+}
+
+func TestLoadConfigRefusesPlaceholderWorkerSecret(t *testing.T) {
+	for _, secret := range []string{"", "change-me", "short"} {
+		t.Run(secret, func(t *testing.T) {
+			setMinimalConfigEnv(t)
+			t.Setenv("WORKER_SECRET", secret)
+			if _, err := LoadConfig(); err == nil {
+				t.Fatalf("expected LoadConfig to reject WORKER_SECRET=%q", secret)
+			}
+		})
+	}
+}
+
+func TestLoadConfigAllowedOrigins(t *testing.T) {
+	setMinimalConfigEnv(t)
+	t.Setenv("ALLOWED_ORIGINS", "https://cam.example.com, http://10.0.0.4:5173")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	want := []string{"http://localhost:3000", "https://cam.example.com", "http://10.0.0.4:5173"}
+	if len(cfg.AllowedOrigins) != len(want) {
+		t.Fatalf("expected %v, got %v", want, cfg.AllowedOrigins)
+	}
+	for i := range want {
+		if cfg.AllowedOrigins[i] != want[i] {
+			t.Fatalf("expected %v, got %v", want, cfg.AllowedOrigins)
+		}
+	}
+}
+
+func TestLoadConfigRefusesPlaceholderJWTSecret(t *testing.T) {
+	for _, secret := range []string{"", "change-me-in-production", "changeme", "short"} {
+		t.Run(secret, func(t *testing.T) {
+			setMinimalConfigEnv(t)
+			t.Setenv("JWT_SECRET", secret)
+			if _, err := LoadConfig(); err == nil {
+				t.Fatalf("expected LoadConfig to reject JWT_SECRET=%q", secret)
+			}
+		})
 	}
 }
