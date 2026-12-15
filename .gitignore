@@ -95,3 +95,5 @@ commands.txt
 # OS files
 .DS_Store
 Thumbs.db
+demo/state/*
+!demo/state/.gitkeep

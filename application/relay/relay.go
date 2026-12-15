@@ -53,6 +53,9 @@ type Relay struct {
 
 	// Shared face identity cache — detection workers query this instead of embedding face rec
 	faceIdentityService *FaceIdentityService
+	// Outbound alerts (webhook / email) for persisted events
+	alerts *AlertDispatcher
+
 	// Shared cross-camera person identity service (recognized + unknown IDs)
 	personIdentityService *PersonIdentityService
 	metrics               *RuntimeMetrics
@@ -398,6 +401,12 @@ func (r *Relay) initializeCV() {
 	os.MkdirAll(snapshotDir, 0755)
 	r.snapshotManager = cv.NewSnapshotManager(snapshotDir)
 	log.Printf("[Relay] Snapshot storage initialized: %s", snapshotDir)
+
+	// Outbound alerts: fired for exactly the events that reach the database.
+	r.alerts = NewAlertDispatcher(NewAlertStore(r.db.DB))
+	r.cvWorkerRegistry.SetPersistedEventHook(func(agentID string, data, metadata map[string]interface{}, createdAt time.Time) {
+		r.alerts.Notify(agentID, data, metadata, createdAt)
+	})
 
 	// Close the circular deps
 	r.cvWorkerRegistry.SetStorageManager(r.storageManager)

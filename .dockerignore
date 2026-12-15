@@ -1,0 +1,10 @@
+# Keep Docker build contexts small. The relay and worker images build from their
+# own directories; the demo images build from the repository root.
+.git
+.gitignore
+**/node_modules
+application/app/dist
+demo/state
+engine/py/transformers
+**/__pycache__
+**/.venv

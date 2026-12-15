@@ -97,6 +97,9 @@ type CVWorkerRegistry struct {
 	poolChangeHook func()
 
 	// dbWriteChan serializes DB event writes off the receive-loop goroutine.
+	// Fired after an event is written to the database (alert delivery).
+	persistedEventHook func(agentID string, data, metadata map[string]interface{}, createdAt time.Time)
+
 	// Capacity 256 absorbs short bursts; drops on overflow (non-critical data).
 	dbWriteChan chan dbWriteRequest
 
@@ -174,6 +177,12 @@ func (r *CVWorkerRegistry) dbWriter() {
 			log.Printf("[CVWorkerRegistry] Failed to store event: %v", err)
 		} else {
 			r.dbPersistSuccess.Add(1)
+			r.mu.RLock()
+			hook := r.persistedEventHook
+			r.mu.RUnlock()
+			if hook != nil {
+				go hook(req.agentID, req.data, req.metadata, req.createdAt)
+			}
 		}
 	}
 }
@@ -363,6 +372,15 @@ func (r *CVWorkerRegistry) SetDatabase(db AgentEventStorage) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.db = db
+}
+
+// SetPersistedEventHook registers a callback that runs after an event has been
+// stored, on a separate goroutine. Used for outbound alerts, so alerting and
+// persistence can never disagree about which events count.
+func (r *CVWorkerRegistry) SetPersistedEventHook(hook func(agentID string, data, metadata map[string]interface{}, createdAt time.Time)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.persistedEventHook = hook
 }
 
 func (r *CVWorkerRegistry) SetPoolChangeHook(hook func()) {

@@ -15,8 +15,11 @@ COPY . .
 RUN go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/relay ./cmd/relay
 
 FROM debian:bookworm-slim AS runtime
+# ffmpeg is not optional: the relay shells out to it to turn each camera's
+# H.264/H.265 stream into the JPEG frames the CV workers receive
+# (cv/frame_extractor.go). Without it the pipeline runs and produces no frames.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 ENV APP_DIR=/var/lib/vyra/relay \

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -41,6 +43,9 @@ func main() {
 		switch os.Args[1] {
 		case "database":
 			handleDatabaseCommand()
+			return
+		case "node":
+			handleNodeCommand(config)
 			return
 		case "-h", "--help", "help":
 			printUsage()
@@ -299,10 +304,47 @@ func writeDevNodeConfig(token string) (string, error) {
 	return devConfigPath, nil
 }
 
+// handleNodeCommand implements `relay node ...` subcommands.
+func handleNodeCommand(config *relay.Config) {
+	if len(os.Args) < 3 || os.Args[2] != "enroll" {
+		fmt.Println("Usage: relay node enroll --email <account> [--name <node name>] [--json]")
+		os.Exit(1)
+	}
+
+	fs := flag.NewFlagSet("node enroll", flag.ExitOnError)
+	email := fs.String("email", "", "email of the account that will own the node")
+	name := fs.String("name", "VYRA Node", "display name for the node")
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	_ = fs.Parse(os.Args[3:])
+
+	node, token, err := relay.EnrollNode(config.DatabasePath, *email, *name)
+	if err != nil {
+		log.Fatalf("[Node] %v", err)
+	}
+
+	if *asJSON {
+		out := map[string]string{
+			"node_id":    node.ID,
+			"node_token": token,
+			"name":       *name,
+			"relay_ws":   "ws://127.0.0.1:" + config.RelayPort + "/node/connect",
+		}
+		encoded, _ := json.Marshal(out)
+		fmt.Println(string(encoded))
+		return
+	}
+
+	fmt.Printf("Node enrolled\n")
+	fmt.Printf("  id:    %s\n", node.ID)
+	fmt.Printf("  name:  %s\n", *name)
+	fmt.Printf("  token: %s\n", token)
+}
+
 func printUsage() {
 	fmt.Println("Usage: relay [command]")
 	fmt.Println()
 	fmt.Println("Commands:")
-	fmt.Println("  database delete  Delete the database file")
-	fmt.Println("  help, -h         Show this help message")
+	fmt.Println("  database delete                          Delete the database file")
+	fmt.Println("  node enroll --email <account> [--name N] Enroll a node and print its token")
+	fmt.Println("  help, -h                                 Show this help message")
 }

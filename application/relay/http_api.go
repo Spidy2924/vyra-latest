@@ -282,6 +282,25 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 	})
 
 	// Authentication endpoints
+	mux.HandleFunc("/alerts/settings", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleAlertSettings(w, r, relay)
+	})
+	mux.HandleFunc("/alerts/deliveries", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleAlertDeliveries(w, r, relay)
+	})
+	mux.HandleFunc("/alerts/test", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleAlertTest(w, r, relay)
+	})
+
 	mux.HandleFunc("/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		handleRegister(w, r, authStore, cfg)
 	})

@@ -13,23 +13,16 @@ import {
   updateRuntimeSettings,
   fetchKBStats,
   reindexKnowledgeBase,
+  fetchAlertSettings,
+  saveAlertSettings,
+  fetchAlertDeliveries,
+  sendTestAlert,
+  type AlertSettings,
+  type AlertDelivery,
   type KBStats,
 } from '../../shared';
 
-// Settings state (will be connected to server later)
-interface Settings {
-  webhookUrl: string;
-}
-
-const TabSettings: Component<{ onSave?: () => void; isSaving?: boolean }> = (props) => {
-  const [settings, setSettings] = createSignal<Settings>({
-    webhookUrl: '',
-  });
-
-  const updateSetting = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    setSettings((prev) => ({ ...prev, [key]: value }));
-  };
-
+const TabSettings: Component<{ onSave?: () => void; isSaving?: boolean }> = () => {
   return (
     <div class="h-full bg-neu-925/20">
       <ArkTabs
@@ -38,7 +31,7 @@ const TabSettings: Component<{ onSave?: () => void; isSaving?: boolean }> = (pro
             value: 'alerts',
             label: 'Alerts',
             icon: <FiBell size={16} />,
-            content: <AlertsSettings settings={settings()} updateSetting={updateSetting} />
+            content: <AlertsSettings />
           },
           {
             value: 'about',
@@ -187,54 +180,169 @@ const KnowledgeBaseSettings: Component = () => {
 
 // Sub-components
 
-interface SettingsSectionProps {
-  settings: Settings;
-  updateSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
-}
+const AlertsSettings: Component = () => {
+  const [settings, setSettings] = createSignal<AlertSettings>({
+    enabled: false,
+    webhook_url: '',
+    webhook_secret: '',
+    min_severity: 'medium',
+    email_to: '',
+  });
+  const [deliveries, setDeliveries] = createSignal<AlertDelivery[]>([]);
+  const [loading, setLoading] = createSignal(true);
+  const [saving, setSaving] = createSignal(false);
+  const [testing, setTesting] = createSignal(false);
+  const [notice, setNotice] = createSignal<{ ok: boolean; text: string } | null>(null);
 
-const AlertsSettings: Component<SettingsSectionProps> = (props) => {
+  const refreshDeliveries = async () => setDeliveries(await fetchAlertDeliveries(10));
+
+  onMount(async () => {
+    const loaded = await fetchAlertSettings();
+    if (loaded) setSettings(loaded);
+    setLoading(false);
+    await refreshDeliveries();
+  });
+
+  const patch = <K extends keyof AlertSettings>(key: K, value: AlertSettings[K]) =>
+    setSettings((prev) => ({ ...prev, [key]: value }));
+
+  const save = async () => {
+    setSaving(true);
+    setNotice(null);
+    const saved = await saveAlertSettings(settings());
+    setSaving(false);
+    if (saved) {
+      setSettings(saved);
+      setNotice({ ok: true, text: 'Alert settings saved' });
+    } else {
+      setNotice({ ok: false, text: 'Could not save alert settings' });
+    }
+  };
+
+  const runTest = async () => {
+    setTesting(true);
+    setNotice(null);
+    const result = await sendTestAlert();
+    setTesting(false);
+    setNotice({ ok: result.ok, text: result.message });
+    await refreshDeliveries();
+  };
+
   return (
     <div class="p-6 space-y-4 max-w-2xl">
       <p class="text-sm text-neu-400">
-        Configure outbound notifications for high-severity safety alerts.
+        Send events out of the dashboard. Alerts fire for the same events that are written to history, once their
+        severity reaches the threshold below.
       </p>
 
-      {/* Webhook — functional */}
-      <div class="bg-neu-900/78 border border-neu-800/85 rounded-xl p-5 space-y-3 shadow-sm">
-        <div>
-          <div class="text-sm font-medium text-white">Webhook Notifications</div>
-          <p class="text-xs text-neu-500 mt-0.5">
-            Receive alert payloads via HTTP POST to your endpoint.
-          </p>
+      <div class="bg-neu-900/78 border border-neu-800/85 rounded-xl p-5 space-y-4 shadow-sm">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-sm font-medium text-white">Webhook Notifications</div>
+            <p class="text-xs text-neu-500 mt-0.5">VYRA POSTs a JSON payload to your endpoint for each alert.</p>
+          </div>
+          <label class="flex items-center gap-2 text-xs text-neu-300">
+            <input
+              type="checkbox"
+              checked={settings().enabled}
+              onChange={(e) => patch('enabled', e.currentTarget.checked)}
+              class="h-4 w-4"
+            />
+            Enabled
+          </label>
         </div>
+
         <div class="space-y-1.5">
           <label class="text-xs font-medium text-neu-400">Webhook URL</label>
           <input
             type="url"
-            value={props.settings.webhookUrl}
-            onInput={(e) => props.updateSetting('webhookUrl', e.currentTarget.value)}
+            value={settings().webhook_url}
+            onInput={(e) => patch('webhook_url', e.currentTarget.value)}
             placeholder="https://your-domain.com/webhook"
             class="input w-full"
           />
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="space-y-1.5">
+            <label class="text-xs font-medium text-neu-400">Signing secret (optional)</label>
+            <input
+              type="text"
+              value={settings().webhook_secret}
+              onInput={(e) => patch('webhook_secret', e.currentTarget.value)}
+              placeholder="adds X-VYRA-Signature: sha256=..."
+              class="input w-full"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <label class="text-xs font-medium text-neu-400">Minimum severity</label>
+            <select
+              value={settings().min_severity}
+              onChange={(e) => patch('min_severity', e.currentTarget.value as AlertSettings['min_severity'])}
+              class="input w-full"
+            >
+              <option value="low">Low and above</option>
+              <option value="medium">Medium and above</option>
+              <option value="high">High only</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="text-xs font-medium text-neu-400">Email recipient (optional)</label>
+          <input
+            type="email"
+            value={settings().email_to}
+            onInput={(e) => patch('email_to', e.currentTarget.value)}
+            placeholder="ops@your-domain.com"
+            class="input w-full"
+          />
           <p class="text-[11px] text-neu-600">
-            VYRA will POST a JSON payload with event details when a high-severity alert is triggered.
+            Needs SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM in the relay environment.
           </p>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <button class="btn btn-primary" disabled={saving() || loading()} onClick={save}>
+            {saving() ? 'Saving…' : 'Save'}
+          </button>
+          <button
+            class="btn"
+            disabled={testing() || !settings().webhook_url}
+            onClick={runTest}
+          >
+            {testing() ? 'Sending…' : 'Send test alert'}
+          </button>
+          <Show when={notice()}>
+            <span class={`text-xs ${notice()!.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{notice()!.text}</span>
+          </Show>
         </div>
       </div>
 
-      {/*
-        Coming-soon channels — kept in code but hidden until implemented.
-
-        <div class="bg-neu-850 border border-neu-800 rounded-xl p-5 opacity-40 pointer-events-none select-none">
-          <div class="text-sm font-medium text-white">WhatsApp Notifications</div>
-          <p class="text-xs text-neu-500 mt-1">Coming soon</p>
+      <div class="bg-neu-900/78 border border-neu-800/85 rounded-xl p-5 space-y-2 shadow-sm">
+        <div class="flex items-center justify-between">
+          <div class="text-sm font-medium text-white">Recent deliveries</div>
+          <button class="text-[11px] text-neu-400 hover:text-neu-200" onClick={refreshDeliveries}>Refresh</button>
         </div>
+        <Show when={deliveries().length > 0} fallback={<p class="text-xs text-neu-500">No alerts sent yet.</p>}>
+          <div class="space-y-1">
+            <For each={deliveries()}>
+              {(d) => (
+                <div class="flex items-center justify-between text-[11px] font-mono">
+                  <span class="text-neu-400">{d.created_at.replace('T', ' ').slice(0, 19)}</span>
+                  <span class="text-neu-300">{d.channel}</span>
+                  <span class="text-neu-400">{d.severity}</span>
+                  <span class={d.status === 'sent' ? 'text-emerald-300' : d.status === 'failed' ? 'text-rose-300' : 'text-amber-300'}>
+                    {d.status} ({d.attempts})
+                  </span>
+                  <span class="text-neu-600 truncate max-w-[240px]" title={d.last_error || ''}>{d.last_error || d.event_id}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
 
-        <div class="bg-neu-850 border border-neu-800 rounded-xl p-5 opacity-40 pointer-events-none select-none">
-          <div class="text-sm font-medium text-white">Email Notifications</div>
-          <p class="text-xs text-neu-500 mt-1">Coming soon</p>
-        </div>
-      */}
     </div>
   );
 };

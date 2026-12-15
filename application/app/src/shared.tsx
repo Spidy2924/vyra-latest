@@ -1015,6 +1015,71 @@ export const setGlobalFPS = async (fps: number): Promise<{ fps: number; interval
   } catch { return null; }
 };
 
+export interface AlertSettings {
+  enabled: boolean;
+  webhook_url: string;
+  webhook_secret: string;
+  min_severity: 'low' | 'medium' | 'high';
+  email_to: string;
+  updated_at?: string;
+}
+
+export interface AlertDelivery {
+  id: string;
+  event_id: string;
+  agent_id: string;
+  channel: string;
+  target: string;
+  severity: string;
+  status: 'pending' | 'sent' | 'failed';
+  attempts: number;
+  last_error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export const fetchAlertSettings = async (): Promise<AlertSettings | null> => {
+  try {
+    const res = await relayFetch('/alerts/settings');
+    if (!res.ok) return null;
+    return await res.json() as AlertSettings;
+  } catch { return null; }
+};
+
+export const saveAlertSettings = async (patch: Partial<AlertSettings>): Promise<AlertSettings | null> => {
+  try {
+    const res = await relayFetch('/alerts/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) return null;
+    return await res.json() as AlertSettings;
+  } catch { return null; }
+};
+
+export const fetchAlertDeliveries = async (limit = 20): Promise<AlertDelivery[]> => {
+  try {
+    const res = await relayFetch(`/alerts/deliveries?limit=${limit}`);
+    if (!res.ok) return [];
+    const data = await res.json() as { deliveries: AlertDelivery[] };
+    return data.deliveries || [];
+  } catch { return []; }
+};
+
+export const sendTestAlert = async (): Promise<{ ok: boolean; message: string }> => {
+  try {
+    const res = await relayFetch('/alerts/test', { method: 'POST' });
+    const data = await res.json() as { success?: boolean; error?: string; delivery?: AlertDelivery };
+    if (res.ok && data.success) {
+      return { ok: true, message: 'Test alert delivered' };
+    }
+    return { ok: false, message: data.error || 'Test alert failed' };
+  } catch (e) {
+    return { ok: false, message: String(e) };
+  }
+};
+
 export const searchAgentEventsRest = async (query: string, params?: { limit?: number; offset?: number }): Promise<AgentEvent[]> => {
   const q = (query || '').trim();
   if (!q) return [];

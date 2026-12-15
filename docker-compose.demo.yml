@@ -1,0 +1,102 @@
+name: vyra
+
+# Demo overlay: a synthetic RTSP camera, a node that serves it, and a one-shot
+# init container that wires them up through the API.
+#
+# Do not run this on its own. Use demo/run-demo.sh, which starts the stack,
+# enrolls the node, and runs the init container in the foreground:
+#
+#   ./demo/run-demo.sh            # real PPE worker (downloads the model once)
+#   ./demo/run-demo.sh --mock     # no model, fake detections (plumbing check)
+#
+# The services below are started by name, so Compose profiles do not apply.
+
+services:
+  relay:
+    environment:
+      # One frame every 500ms per camera is realistic on CPU.
+      DEFAULT_PROCESSING_FPS: ${DEFAULT_PROCESSING_FPS:-2}
+      CV_FRAME_BATCH_SIZE: ${CV_FRAME_BATCH_SIZE:-4}
+
+  # ── the fake camera ────────────────────────────────────────────────────────
+  demo-rtsp:
+    build:
+      context: .
+      dockerfile: demo/rtsp/Dockerfile
+    image: vyra/demo-rtsp:local
+    restart: unless-stopped
+    ports:
+      - "8554:8554"
+    environment:
+      RTSP_PATH: ${DEMO_RTSP_PATH:-demo}
+      DEMO_FPS: ${DEMO_FPS:-15}
+
+  # ── the node that proxies the camera to the relay ──────────────────────────
+  demo-node:
+    build:
+      context: .
+      dockerfile: demo/node/Dockerfile
+    image: vyra/demo-node:local
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+    volumes:
+      - ./demo/state:/state:ro
+    environment:
+      RELAY_WS_URL: ws://relay:9020/node/connect
+      DEMO_STATE_DIR: /state
+      SERVICE_NAME: ${DEMO_CAMERA_NAME:-Demo Line}
+      RTSP_ADDR: demo-rtsp
+      RTSP_PORT: "8554"
+      RTSP_PATH: /${DEMO_RTSP_PATH:-demo}
+
+  # ── one-shot: login, camera, agent, wait for detections ────────────────────
+  demo-init:
+    build:
+      context: .
+      dockerfile: demo/init/Dockerfile
+    image: vyra/demo-init:local
+    depends_on:
+      relay:
+        condition: service_healthy
+    volumes:
+      - ./demo/state:/state
+    environment:
+      RELAY_URL: http://relay:8020
+      DASHBOARD_URL: ${DASHBOARD_URL:-http://localhost:5173}
+      DEMO_STATE_DIR: /state
+      DEMO_CAMERA_NAME: ${DEMO_CAMERA_NAME:-Demo Line}
+      DEMO_FPS: ${DEFAULT_PROCESSING_FPS:-2}
+      DEMO_RTSP_ADDR: demo-rtsp
+      DEMO_RTSP_PORT: "8554"
+      DEMO_RTSP_PATH: /${DEMO_RTSP_PATH:-demo}
+      DEMO_EVENT_TIMEOUT: ${DEMO_EVENT_TIMEOUT:-240}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@vyra.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+
+  # ── optional: the pipeline smoke test instead of the real model ────────────
+  # Same image as the CV workers (it has pillow, websockets and cbor2), but it
+  # runs demo/mock_worker.py instead of worker_ppe and draws made-up boxes.
+  demo-mock-worker:
+    profiles: ["mock"]
+    build:
+      context: ./engine/py
+      dockerfile: Dockerfile.worker
+    image: vyra/cv-worker:local
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+      engine:
+        condition: service_healthy
+    volumes:
+      - ./demo/mock_worker.py:/opt/mock/mock_worker.py:ro
+    command: ["uv", "run", "--no-sync", "python", "/opt/mock/mock_worker.py"]
+    environment:
+      BACKEND_WS_URL: ws://engine:5000/ws
+      WORKER_SECRET: ${WORKER_SECRET:-change-me}
+      WORKER_TYPE: ppe_detection
+      MAX_LATENCY_MS: "500"
+      MAX_BATCH_SIZE: "4"
+      PYTHONUNBUFFERED: "1"

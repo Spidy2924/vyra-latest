@@ -17,6 +17,45 @@ when no CUDA device is present; the CPU build is the default in this tree.
 A CUDA GPU is optional. With one, raise the frame rates and model sizes (see
 [Running without a GPU](#running-without-a-gpu) for the knobs).
 
+## See it working in one command (no GPU, no camera)
+
+```bash
+./demo/run-demo.sh
+```
+
+That builds and starts the relay, dashboard, engine, one CPU CV worker, a
+synthetic RTSP camera and a node, then drives the public API to create a camera
+and a PPE agent, and waits for the first detections. It ends by printing the
+event count, the snapshot path and the Timeline moments it created.
+
+What the demo actually is:
+
+- `demo-rtsp` is mediamtx plus an ffmpeg publisher looping a photo of two
+  riders without helmets (`engine/no_hardhat.jpeg`) as a 720p RTSP stream.
+  No camera hardware, no network video source.
+- `demo-node` is the real `unblink` node binary. It connects to the relay with
+  an enrolled token and proxies the RTSP TCP stream, exactly as a node on a
+  customer site would.
+- The relay pulls that stream through the node, runs ffmpeg to cut JPEG frames
+  at the camera's `processing_fps`, and dispatches them to the PPE worker.
+- The worker runs the real PPE checkpoint on CPU, saves a snapshot with boxes,
+  and posts the event. It reaches history, the snapshot is served from
+  `/storage/snapshots/`, and the Timeline picks it up.
+
+The first run downloads the PPE checkpoint (about 52 MB) plus the CPU torch
+wheels for the worker image (about 1.5 GB of image). Later runs reuse both.
+
+```bash
+./demo/run-demo.sh --mock   # same wiring, no model: fake boxes, proves the plumbing
+```
+
+`--mock` swaps the PPE worker for `demo/mock_worker.py`, which returns made-up
+detections. Use it when a model download fails or when you want to know whether
+a problem is in the pipeline or in the model.
+
+To watch the fake camera: `ffplay rtsp://localhost:8554/demo`. Stop everything
+with `docker compose -f docker-compose.yml -f docker-compose.demo.yml down`.
+
 ## Quick start (Docker, no GPU)
 
 ```bash
@@ -121,6 +160,59 @@ to `pytorch-cu128` (the index is already declared) and run `uv lock` in
 `engine/py`. Nothing in the worker code needs changing; device selection is
 automatic.
 
+## Alerts
+
+The relay pushes events out to a webhook and, if SMTP is configured, email. It
+fires for the same events that get written to history, so the alert and the
+record can never disagree.
+
+Configure it in **Settings > Alerts** in the dashboard (webhook URL, optional
+signing secret, minimum severity, email recipient), or seed it from `.env` on
+first run with `ALERT_WEBHOOK_URL`, `ALERT_WEBHOOK_SECRET`,
+`ALERT_MIN_SEVERITY` (low, medium or high, default medium) and `ALERT_EMAIL_TO`.
+The UI value wins after the first save.
+
+What gets sent:
+
+```json
+{
+  "event_id": "a6e2e58d-...",
+  "agent_id": "9e03e644-...",
+  "camera_id": "de88088f-...",
+  "severity": "medium",
+  "event_kind": "ppe_violation",
+  "activity_brief": "Person detected without a hardhat",
+  "violation_count": 1,
+  "violation_labels": ["NO-Hardhat"],
+  "snapshot_url": "/storage/snapshots/2026-12-15/snapshot_719a54a4.jpg",
+  "snapshot_path": "2026-12-15/snapshot_719a54a4.jpg",
+  "created_at": "2026-12-15T10:00:00Z",
+  "source": "webhook"
+}
+```
+
+Headers: `X-VYRA-Event`, `X-VYRA-Severity`, and, when a secret is set,
+`X-VYRA-Signature: sha256=<hex hmac of the raw body>`. The body is sent
+byte-for-byte, so verify the signature against the raw request body, not a
+re-serialised copy.
+
+Delivery behaviour:
+
+- Severity below `min_severity` is dropped. An event with no severity counts as
+  medium, so a worker that omits the field does not silence a violation.
+- Three attempts per alert, with 1s and 5s backoff, 10 second timeout per
+  request. A 2xx is success; anything else is a failure.
+- Every attempt is recorded in `alert_deliveries` and shown in the Alerts tab
+  under "Recent deliveries", with the last error. A failed alert is visible
+  there and in the relay log (`[Alerts] ... failed (attempt 2/3)`), not silent.
+- `Send test alert` in the Alerts tab posts a synthetic payload and reports the
+  result immediately.
+
+Email needs `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`,
+`SMTP_PASSWORD` and `SMTP_FROM` in the relay environment, plus a recipient in
+the Alerts tab (or `ALERT_EMAIL_TO`). Without SMTP configured, an email
+recipient produces a recorded failure rather than silence.
+
 ## Configuration
 
 `.env` in the repository root is read by Compose. `.env.example` lists every
@@ -138,6 +230,10 @@ value. The important ones:
 | `DASHBOARD_URL` | `http://localhost:5173` | Used for CORS and links |
 | `VITE_RELAY_API_URL` | `http://localhost:8020` | Baked into the dashboard at build time |
 | `LLM_MODEL_ID` | `google/gemma-3-1b-it` | Ask-AI model |
+| `ALERT_WEBHOOK_URL` | empty | Seeds the alert webhook on first run; the Alerts tab owns it after that |
+| `ALERT_MIN_SEVERITY` | `medium` | low, medium or high |
+| `ALERT_EMAIL_TO` | empty | Email recipient for alerts |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | empty / 587 | SMTP for alert email |
 
 The relay refuses to start without `APP_DIR`, `FRAME_INTERVAL_SECONDS`,
 `RELAY_PORT`, `API_PORT` and `DASHBOARD_URL`; Compose sets all of them.
@@ -223,12 +319,20 @@ scripts               Helper scripts for local runs and smoke tests
 docs                  Design notes
 ```
 
+## How the demo maps to a real install
+
+The demo adds three services on top of the platform and changes nothing about
+the pipeline. On a real install you replace `demo-rtsp` with your cameras, run
+`demo-node` (or the packaged node) on the network that can reach them, and
+create cameras that point at their RTSP addresses. `demo-init` is only there to
+avoid clicking through the UI: the same steps are "log in, add a camera, add a
+PPE agent" in the dashboard.
+
 ## Known gaps
 
 These are known and not fixed in this tree:
 
-- No alert delivery: detections are visible in the dashboard only. No SMTP,
-  SMS, push or webhook path exists.
+- Alerts are webhook and email only. No SMS, push or chat integrations yet.
 - Snapshots only, no video clips. Retention settings are parsed but nothing
   deletes old data yet.
 - Single-user ownership: no roles, teams or per-camera sharing.
