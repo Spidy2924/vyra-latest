@@ -13,6 +13,9 @@ x-adapter-common: &adapter-common
     RELAY_WS_URL: ws://relay:9020/worker/connect
     RELAY_HTTP_BASE: http://relay:9020
     ENGINE_WS_URL: ws://engine:5000/ws
+    # The adapter authenticates to both the relay and the engine with this.
+    # Required. Generate with: openssl rand -hex 24
+    WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
     MAX_JOB_RETRIES: "1"
 
 x-worker-common: &worker-common
@@ -74,11 +77,14 @@ services:
       CLIP_POST_SECONDS: ${CLIP_POST_SECONDS:-45}
       # Required. Generate with: openssl rand -hex 32
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+      # Optional public base URL for outbound links (signed snapshot URL in alerts)
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-false}
       # Required. Generate with: openssl rand -hex 24
-    WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
+      WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
       # First-run admin. Used only while the database has no account; if
-      # ADMIN_PASSWORD is empty a random password is generated and printed once.
+      # ADMIN_PASSWORD is empty a random password is written to
+      # $APP_DIR/first-run-admin.txt (0600). It is never logged.
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_NAME: ${ADMIN_NAME:-}
@@ -128,6 +134,11 @@ services:
     restart: "no"
     ports:
       - "5000:5000"
+    environment:
+      # The engine refuses to start without this: it authenticates the workers
+      # that register with it and the relay-side adapter that registers as a
+      # server. Required. Generate with: openssl rand -hex 24
+      WORKER_SECRET: ${WORKER_SECRET:?set WORKER_SECRET in .env (openssl rand -hex 24)}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/version"]
       interval: 15s

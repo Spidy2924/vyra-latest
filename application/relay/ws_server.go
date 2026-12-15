@@ -21,13 +21,7 @@ func StartWebSocketServerAsync(r *Relay, addr string) (*http.Server, error) {
 
 	// Snapshot upload — adapter RELAY_HTTP_BASE defaults to port 9020 (this server),
 	// so expose the upload endpoint here in addition to the HTTP API (port 8020).
-	mux.HandleFunc("/cv/upload-snapshot", func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		handleUploadSnapshot(w, req, r)
-	})
+	mountSnapshotUpload(mux, r)
 
 	server := &http.Server{
 		Addr:    addr,

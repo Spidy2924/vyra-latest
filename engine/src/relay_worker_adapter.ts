@@ -162,7 +162,7 @@ async function uploadSnapshot(snapshotPath: string): Promise<string | null> {
     const url = `${RELAY_HTTP_BASE}/cv/upload-snapshot`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: { 'Content-Type': 'image/jpeg', 'X-Worker-Secret': WORKER_SECRET },
       body: snapshotData
     });
 
@@ -1242,7 +1242,7 @@ async function handleEngineWorkerResponse(msg: EngineToServer) {
           const url = `${RELAY_HTTP_BASE}/cv/upload-snapshot`;
           const res = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'image/jpeg' },
+            headers: { 'Content-Type': 'image/jpeg', 'X-Worker-Secret': WORKER_SECRET },
             body,
           });
           if (res.ok) {

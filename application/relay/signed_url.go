@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -40,33 +41,45 @@ func newSignedURLSigner(jwtSecret string) *signedURLSigner {
 	return &signedURLSigner{key: mac.Sum(nil)}
 }
 
-func (s *signedURLSigner) signature(kind, objectPath string, expires int64) string {
+// signature binds the object to the account and camera it was minted for, so a
+// URL cannot be reused by another account or pointed at another file.
+func (s *signedURLSigner) signature(kind, objectPath string, expires int64, userID int64, cameraID string) string {
 	mac := hmac.New(sha256.New, s.key)
 	mac.Write([]byte(kind))
 	mac.Write([]byte("\n"))
 	mac.Write([]byte(objectPath))
 	mac.Write([]byte("\n"))
 	mac.Write([]byte(strconv.FormatInt(expires, 10)))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(strconv.FormatInt(userID, 10)))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(cameraID))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// SignedURL returns a relative URL for one object, valid for ttl.
-func (s *signedURLSigner) SignedURL(kind, objectPath string, ttl time.Duration) (string, int64) {
+// SignedURLFor returns a relative URL for one object, minted for one account and
+// one camera, valid for ttl.
+func (s *signedURLSigner) SignedURLFor(kind, objectPath string, userID int64, cameraID string, ttl time.Duration) (string, int64) {
 	expires := time.Now().Add(ttl).Unix()
 	prefix, ok := mediaKinds[kind]
 	if !ok {
 		return "", 0
 	}
-	q := "?exp=" + strconv.FormatInt(expires, 10) + "&sig=" + s.signature(kind, objectPath, expires)
+	q := "?exp=" + strconv.FormatInt(expires, 10) +
+		"&uid=" + strconv.FormatInt(userID, 10) +
+		"&cam=" + url.QueryEscape(cameraID) +
+		"&sig=" + s.signature(kind, objectPath, expires, userID, cameraID)
 	return prefix + objectPath + q, expires
 }
 
-// Verify checks a presented signature for one object.
-func (s *signedURLSigner) Verify(kind, objectPath string, expires int64, sig string) bool {
-	if s == nil || sig == "" || expires < time.Now().Unix() {
+// VerifySubject checks a presented signature and returns who it was minted for.
+// The caller still has to check that the account can see that camera now, so
+// revoking access kills URLs that are already out there.
+func (s *signedURLSigner) VerifySubject(kind, objectPath string, expires int64, userID int64, cameraID, sig string) bool {
+	if s == nil || sig == "" || expires < time.Now().Unix() || userID <= 0 || cameraID == "" {
 		return false
 	}
-	want := s.signature(kind, objectPath, expires)
+	want := s.signature(kind, objectPath, expires, userID, cameraID)
 	return hmac.Equal([]byte(want), []byte(sig))
 }
 
@@ -94,32 +107,66 @@ func mediaObjectPath(r *http.Request, kind string) (string, bool) {
 	return CleanMediaPath(strings.TrimPrefix(r.URL.Path, prefix))
 }
 
-// requireMediaAccess authorizes a byte request: either a normal Authorization
-// header (curl, API clients) or a signature scoped to this one object.
-func requireMediaAccess(w http.ResponseWriter, r *http.Request, cfg *Config, authStore *AuthStore, signer *signedURLSigner, kind string) bool {
-	if r.Header.Get("Authorization") != "" {
-		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
-			return false
-		}
-		return true
-	}
+// requireMediaAccess authorizes a byte request and returns the account it was
+// authorized for.
+//
+// Two ways in: a normal Authorization header (curl, API clients), or a signature
+// minted for this one object. Either way the requester must own the camera the
+// object belongs to, and a signature is re-checked against current ownership so
+// that removing a camera or its owner kills URLs that are already in the wild.
+func requireMediaAccess(w http.ResponseWriter, r *http.Request, cfg *Config, authStore *AuthStore, relay *Relay, kind string) (int64, bool) {
 	objectPath, ok := mediaObjectPath(r, kind)
 	if !ok {
 		http.Error(w, "Invalid path", http.StatusBadRequest)
-		return false
+		return 0, false
 	}
+
+	if r.Header.Get("Authorization") != "" {
+		userID, err := requireAuth(w, r, cfg, authStore)
+		if err != nil {
+			return 0, false
+		}
+		cameraID, err := relay.cameraForMediaObject(kind, objectPath)
+		if err != nil {
+			log.Printf("[Media] Refused %s %s: %v", kind, objectPath, err)
+			http.Error(w, "Not found", http.StatusNotFound)
+			return 0, false
+		}
+		if !relay.userCanAccessCamera(userID, cameraID) {
+			log.Printf("[Media] User %d is not allowed camera %s (%s %s)", userID, cameraID, kind, objectPath)
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return 0, false
+		}
+		return userID, true
+	}
+
 	q := r.URL.Query()
 	expires, err := strconv.ParseInt(q.Get("exp"), 10, 64)
-	if err != nil || !signer.Verify(kind, objectPath, expires, q.Get("sig")) {
+	if err != nil {
 		http.Error(w, "Not authenticated", http.StatusUnauthorized)
-		return false
+		return 0, false
 	}
-	return true
+	userID, err := strconv.ParseInt(q.Get("uid"), 10, 64)
+	if err != nil {
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return 0, false
+	}
+	cameraID := q.Get("cam")
+	if !relay.signedURLs.VerifySubject(kind, objectPath, expires, userID, cameraID, q.Get("sig")) {
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return 0, false
+	}
+	if !relay.userCanAccessCamera(userID, cameraID) {
+		log.Printf("[Media] Signed URL for user %d camera %s is no longer valid (%s %s)", userID, cameraID, kind, objectPath)
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return 0, false
+	}
+	return userID, true
 }
 
 // handleSignMediaURL mints a signed URL for one snapshot or clip.
 // POST /storage/sign {"kind":"snapshot","path":"2026-02-11/x.jpg"}
-func handleSignMediaURL(w http.ResponseWriter, r *http.Request, relay *Relay) {
+func handleSignMediaURL(w http.ResponseWriter, r *http.Request, relay *Relay, userID int64) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -145,11 +192,22 @@ func handleSignMediaURL(w http.ResponseWriter, r *http.Request, relay *Relay) {
 		http.Error(w, "signed URLs are not configured", http.StatusServiceUnavailable)
 		return
 	}
-	url, expires := relay.signedURLs.SignedURL(req.Kind, objectPath, signedMediaURLTTL)
+	url, expires, cameraID, err := relay.signMediaForUser(userID, req.Kind, objectPath, signedMediaURLTTL)
+	if err == errCameraForbidden {
+		log.Printf("[Media] Refused to sign %s %s for user %d: camera %s is not theirs", req.Kind, objectPath, userID, cameraID)
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		log.Printf("[Media] Cannot sign %s %s: %v", req.Kind, objectPath, err)
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"url":        url,
 		"expires_at": time.Unix(expires, 0).UTC().Format(time.RFC3339),
+		"camera_id":  cameraID,
 	})
 }
 
@@ -161,3 +219,7 @@ func logSignedURLState(signer *signedURLSigner) {
 	}
 	log.Printf("[Media] Snapshot and clip URLs are signed per object, valid for %s", signedMediaURLTTL)
 }
+
+// alertSnapshotURLTTL is longer than the dashboard's TTL because a webhook
+// receiver may fetch the image well after the alert was delivered.
+const alertSnapshotURLTTL = 24 * time.Hour

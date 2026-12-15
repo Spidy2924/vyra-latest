@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,11 +18,12 @@ import (
 func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, error) {
 	mux := http.NewServeMux()
 
-	// Wrap with CORS middleware
-	handler := corsMiddleware(mux)
-
 	sessionManager := NewWebRTCSessionManager()
 	authStore := NewAuthStore(relay.db.DB)
+
+	// Wrap with CORS middleware. Roles are enforced at the boundary: viewers are
+	// read-only, owners and admins can change the box.
+	handler := corsMiddleware(roleGate(mux, cfg, authStore))
 
 	mux.HandleFunc("/api/authorize", func(w http.ResponseWriter, r *http.Request) {
 		handleAuthorizeAPI(w, r, cfg, relay)
@@ -313,6 +315,36 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 			return
 		}
 		handleAlertTest(w, r, relay)
+	})
+
+	mux.HandleFunc("/users", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handleListUsers(w, r, authStore)
+	})
+
+	mux.HandleFunc("/users/", func(w http.ResponseWriter, r *http.Request) {
+		userID, err := requireAuth(w, r, cfg, authStore)
+		if err != nil {
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/users/")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) != 2 || parts[1] != "role" {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		targetID, convErr := strconv.ParseInt(parts[0], 10, 64)
+		if convErr != nil {
+			http.Error(w, "Invalid user id", http.StatusBadRequest)
+			return
+		}
+		handleSetUserRole(w, r, relay, authStore, userID, targetID)
 	})
 
 	mux.HandleFunc("/auth/register", func(w http.ResponseWriter, r *http.Request) {
@@ -694,7 +726,7 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !requireMediaAccess(w, r, cfg, authStore, relay.signedURLs, "clip") {
+		if _, ok := requireMediaAccess(w, r, cfg, authStore, relay, "clip"); !ok {
 			return
 		}
 		handleGetClip(w, r, relay)
@@ -705,7 +737,7 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !requireMediaAccess(w, r, cfg, authStore, relay.signedURLs, "snapshot") {
+		if _, ok := requireMediaAccess(w, r, cfg, authStore, relay, "snapshot"); !ok {
 			return
 		}
 		handleGetSnapshot(w, r, relay)
@@ -714,21 +746,15 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 	// POST /storage/sign - mint a short-lived URL for one snapshot or clip, so
 	// the dashboard never has to put a session token in a URL.
 	mux.HandleFunc("/storage/sign", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+		userID, err := requireAuth(w, r, cfg, authStore)
+		if err != nil {
 			return
 		}
-		handleSignMediaURL(w, r, relay)
+		handleSignMediaURL(w, r, relay, userID)
 	})
 
 	// POST /cv/upload-snapshot - Upload snapshot from workers (internal use)
-	mux.HandleFunc("/cv/upload-snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		// Note: Authentication handled by engine/adapter trust relationship
-		handleUploadSnapshot(w, r, relay)
-	})
+	mountSnapshotUpload(mux, relay)
 
 	// ── Face identity service (shared face worker pool) ─────────────────────
 	// Detection workers call these to request/poll face lookups instead of
@@ -1583,8 +1609,29 @@ func handleGetSnapshot(w http.ResponseWriter, r *http.Request, relay *Relay) {
 }
 
 // handleUploadSnapshot receives snapshot data from workers and stores it
+// mountSnapshotUpload registers the snapshot upload route. Both listeners (the
+// API port and the worker/node port) call this, so the route is wired one way
+// in one place and its credential check cannot be lost at a second call site.
+func mountSnapshotUpload(mux *http.ServeMux, relay *Relay) {
+	mux.HandleFunc("/cv/upload-snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handleUploadSnapshot(w, r, relay)
+	})
+}
+
 // POST /cv/upload-snapshot
+//
+// Only a worker may write a snapshot. This handler is mounted on both the API
+// listener and the worker/node listener, so the credential is checked here
+// rather than at either registration site: a new listener cannot forget it.
 func handleUploadSnapshot(w http.ResponseWriter, r *http.Request, relay *Relay) {
+	if !requireWorkerAuth(w, r, relay) {
+		return
+	}
+
 	// Check if snapshot manager is available
 	if relay.snapshotManager == nil {
 		http.Error(w, "Snapshot storage not configured", http.StatusInternalServerError)
@@ -1636,18 +1683,24 @@ func handleUploadSnapshot(w http.ResponseWriter, r *http.Request, relay *Relay) 
 
 // Camera management handlers
 
-// handleListCameras returns all cameras visible in the shared workspace.
+// handleListCameras returns the cameras this account owns. Media access follows
+// the same rule, so the dashboard never offers a camera whose snapshots and
+// clips the requester cannot open.
 func handleListCameras(w http.ResponseWriter, r *http.Request, relay *Relay, userID int64) {
-	_ = userID
-	cameras, err := relay.cameraTable.GetAllCameras()
+	all, err := relay.cameraTable.GetAllCameras()
 	if err != nil {
 		log.Printf("[HTTP] Failed to list cameras: %v", err)
 		http.Error(w, "Failed to fetch cameras", http.StatusInternalServerError)
 		return
 	}
 
-	if cameras == nil {
-		cameras = []*Camera{}
+	role, _ := relay.authStore.GetUserRole(userID)
+	seeAll := role == RoleOwner || role == RoleAdmin
+	cameras := make([]*Camera, 0, len(all))
+	for _, c := range all {
+		if c != nil && (seeAll || c.UserID == userID) {
+			cameras = append(cameras, c)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

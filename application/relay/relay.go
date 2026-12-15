@@ -63,6 +63,7 @@ type Relay struct {
 	// Event clips: rolling fMP4 segment cache plus ffmpeg -c copy cuts
 	clips      *ClipService
 	signedURLs *signedURLSigner
+	authStore  *AuthStore
 
 	// Shared cross-camera person identity service (recognized + unknown IDs)
 	personIdentityService *PersonIdentityService
@@ -440,6 +441,30 @@ func (r *Relay) initializeCV() {
 
 	// Outbound alerts: fired for exactly the events that reach the database.
 	r.alerts = NewAlertDispatcher(NewAlertStore(r.db.DB))
+	// Outbound alerts carry a signed snapshot URL for the camera's owner, so a
+	// webhook receiver can fetch the evidence without a session.
+	r.alerts.SetSnapshotSigner(func(cameraID, snapshotPath string) string {
+		if cameraID == "" || snapshotPath == "" {
+			return ""
+		}
+		owner, err := r.cameraOwner(cameraID)
+		if err != nil {
+			return ""
+		}
+		rel, ok := CleanMediaPath(snapshotPath)
+		if !ok {
+			return ""
+		}
+		url, _, _, err := r.signMediaForUser(owner, "snapshot", rel, alertSnapshotURLTTL)
+		if err != nil {
+			log.Printf("[Alerts] Could not sign the snapshot URL for camera %s: %v", cameraID, err)
+			return ""
+		}
+		if r.config.PublicAPIURL != "" {
+			return strings.TrimSuffix(r.config.PublicAPIURL, "/") + url
+		}
+		return url
+	})
 	r.cvWorkerRegistry.SetPersistedEventHook(func(agentID string, data, metadata map[string]interface{}, createdAt time.Time) {
 		r.alerts.Notify(agentID, data, metadata, createdAt)
 		eventID, _ := metadata["event_id"].(string)
@@ -994,6 +1019,11 @@ func (r *Relay) ListNodes() []string {
 // Services returns the service registry
 func (r *Relay) Services() *ServiceRegistry {
 	return r.services
+}
+
+// SetAuthStore lets the relay consult roles (owner/admin may read any camera).
+func (r *Relay) SetAuthStore(store *AuthStore) {
+	r.authStore = store
 }
 
 // EncryptLegacyCameraPasswords rewrites plaintext camera passwords with the

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 
@@ -34,6 +35,34 @@ type User struct {
 	Email    string `json:"email"`
 	Username string `json:"username,omitempty"`
 	Name     string `json:"name"`
+	// Role is owner, admin or viewer. The first account on a fresh install is the
+	// owner; accounts created through signup start as viewers.
+	Role string `json:"role"`
+}
+
+// Roles, most privileged first.
+const (
+	RoleOwner  = "owner"
+	RoleAdmin  = "admin"
+	RoleViewer = "viewer"
+)
+
+// ValidRole reports whether a role name is one this build understands.
+func ValidRole(role string) bool {
+	switch role {
+	case RoleOwner, RoleAdmin, RoleViewer:
+		return true
+	}
+	return false
+}
+
+// CanManage reports whether a role may change the platform: cameras, agents,
+// alerts, retention, nodes. Viewers are read-only.
+func (u *User) CanManage() bool {
+	if u == nil {
+		return false
+	}
+	return u.Role == RoleOwner || u.Role == RoleAdmin
 }
 
 // AuthStore handles authentication operations
@@ -48,6 +77,14 @@ func NewAuthStore(db *sql.DB) *AuthStore {
 
 // Register creates a new user with email, password, name, and optional username
 func (s *AuthStore) Register(email, password, name, username string) (*User, error) {
+	return s.RegisterWithRole(email, password, name, username, RoleViewer)
+}
+
+// RegisterWithRole creates an account with an explicit role.
+func (s *AuthStore) RegisterWithRole(email, password, name, username, role string) (*User, error) {
+	if !ValidRole(role) {
+		return nil, fmt.Errorf("unknown role %q", role)
+	}
 	// Hash password
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -61,8 +98,8 @@ func (s *AuthStore) Register(email, password, name, username string) (*User, err
 
 	// Insert user
 	result, err := s.db.Exec(
-		"INSERT INTO users (email, password_hash, name, username) VALUES (?, ?, ?, ?)",
-		email, string(hash), name, usernameVal,
+		"INSERT INTO users (email, password_hash, name, username, role) VALUES (?, ?, ?, ?, ?)",
+		email, string(hash), name, usernameVal, role,
 	)
 	if err != nil {
 		return nil, err
@@ -78,6 +115,7 @@ func (s *AuthStore) Register(email, password, name, username string) (*User, err
 		ID:       id,
 		Email:    email,
 		Username: username,
+		Role:     role,
 		Name:     name,
 	}, nil
 }
@@ -92,15 +130,15 @@ func (s *AuthStore) Login(identifier, password string) (*User, error) {
 	if strings.Contains(identifier, "@") {
 		// Query by email
 		err = s.db.QueryRow(
-			"SELECT id, email, COALESCE(username, ''), password_hash, name FROM users WHERE email = ?",
+			"SELECT id, email, COALESCE(username, ''), password_hash, name, COALESCE(role, 'viewer') FROM users WHERE email = ?",
 			identifier,
-		).Scan(&user.ID, &user.Email, &usernameNull, &passwordHash, &user.Name)
+		).Scan(&user.ID, &user.Email, &usernameNull, &passwordHash, &user.Name, &user.Role)
 	} else {
 		// Query by username
 		err = s.db.QueryRow(
-			"SELECT id, email, COALESCE(username, ''), password_hash, name FROM users WHERE username = ?",
+			"SELECT id, email, COALESCE(username, ''), password_hash, name, COALESCE(role, 'viewer') FROM users WHERE username = ?",
 			identifier,
-		).Scan(&user.ID, &user.Email, &usernameNull, &passwordHash, &user.Name)
+		).Scan(&user.ID, &user.Email, &usernameNull, &passwordHash, &user.Name, &user.Role)
 	}
 
 	if err == sql.ErrNoRows {
@@ -128,9 +166,9 @@ func (s *AuthStore) GetUserByID(id int64) (*User, error) {
 	var user User
 	var usernameNull sql.NullString
 	err := s.db.QueryRow(
-		"SELECT id, email, COALESCE(username, ''), name FROM users WHERE id = ?",
+		"SELECT id, email, COALESCE(username, ''), name, COALESCE(role, 'viewer') FROM users WHERE id = ?",
 		id,
-	).Scan(&user.ID, &user.Email, &usernameNull, &user.Name)
+	).Scan(&user.ID, &user.Email, &usernameNull, &user.Name, &user.Role)
 
 	if err == sql.ErrNoRows {
 		return nil, errors.New("user not found")
@@ -150,9 +188,9 @@ func (s *AuthStore) GetUserByEmail(email string) (*User, error) {
 	var user User
 	var usernameNull sql.NullString
 	err := s.db.QueryRow(
-		"SELECT id, email, COALESCE(username, ''), name FROM users WHERE email = ?",
+		"SELECT id, email, COALESCE(username, ''), name, COALESCE(role, 'viewer') FROM users WHERE email = ?",
 		email,
-	).Scan(&user.ID, &user.Email, &usernameNull, &user.Name)
+	).Scan(&user.ID, &user.Email, &usernameNull, &user.Name, &user.Role)
 
 	if err == sql.ErrNoRows {
 		return nil, errors.New("user not found")
@@ -233,7 +271,7 @@ func (s *AuthStore) BootstrapAdmin(email, password, name string) (user *User, ge
 		return nil, "", false, errors.New("ADMIN_PASSWORD must be at least 8 characters")
 	}
 
-	user, err = s.Register(email, password, name, "")
+	user, err = s.RegisterWithRole(email, password, name, "", RoleOwner)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -241,3 +279,85 @@ func (s *AuthStore) BootstrapAdmin(email, password, name string) (user *User, ge
 }
 
 const defaultBootstrapAdminEmail = "admin@vyra.local"
+
+// GetUserRole returns the role stored for an account.
+func (s *AuthStore) GetUserRole(userID int64) (string, error) {
+	var role string
+	err := s.db.QueryRow("SELECT COALESCE(role, 'viewer') FROM users WHERE id = ?", userID).Scan(&role)
+	if err == sql.ErrNoRows {
+		return "", errors.New("user not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return role, nil
+}
+
+// SetUserRole changes an account's role. It refuses to remove the last owner, so
+// a box cannot be left with nobody able to administer it.
+func (s *AuthStore) SetUserRole(userID int64, role string) error {
+	if !ValidRole(role) {
+		return fmt.Errorf("unknown role %q", role)
+	}
+	if role != RoleOwner {
+		var owners int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE COALESCE(role,'viewer') = 'owner' AND id != ?", userID).Scan(&owners); err != nil {
+			return err
+		}
+		if owners == 0 {
+			return errors.New("refusing to remove the last owner")
+		}
+	}
+	res, err := s.db.Exec("UPDATE users SET role = ? WHERE id = ?", role, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("user not found")
+	}
+	return nil
+}
+
+// EnsureRolesMigration adds the role column to an existing database and makes
+// the oldest account the owner, which is the account bootstrap created.
+func (s *AuthStore) EnsureRolesMigration() error {
+	var hasRole bool
+	rows, err := s.db.Query("PRAGMA table_info(users)")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "role" {
+			hasRole = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasRole {
+		if _, err := s.db.Exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'viewer'"); err != nil {
+			return fmt.Errorf("add users.role: %w", err)
+		}
+	}
+	// Existing installs have no owner yet: promote the oldest account.
+	var ownerCount int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE COALESCE(role,'viewer') = 'owner'").Scan(&ownerCount); err != nil {
+		return err
+	}
+	if ownerCount == 0 {
+		if _, err := s.db.Exec(
+			"UPDATE users SET role = 'owner' WHERE id = (SELECT MIN(id) FROM users)"); err != nil {
+			return fmt.Errorf("promote first user to owner: %w", err)
+		}
+	}
+	return nil
+}

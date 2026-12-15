@@ -245,10 +245,14 @@ type AlertPayload struct {
 	ViolationCount  int      `json:"violation_count,omitempty"`
 	ViolationLabels []string `json:"violation_labels,omitempty"`
 	SnapshotURL     string   `json:"snapshot_url,omitempty"`
-	SnapshotPath    string   `json:"snapshot_path,omitempty"`
-	PersonNames     []string `json:"person_names,omitempty"`
-	CreatedAt       string   `json:"created_at"`
-	Source          string   `json:"source"`
+	// SnapshotSignedURL is a short-lived URL an external receiver can actually
+	// fetch, scoped to the camera's owner. SnapshotURL stays relative for
+	// consumers that already join it with their own relay base.
+	SnapshotSignedURL string   `json:"snapshot_signed_url,omitempty"`
+	SnapshotPath      string   `json:"snapshot_path,omitempty"`
+	PersonNames       []string `json:"person_names,omitempty"`
+	CreatedAt         string   `json:"created_at"`
+	Source            string   `json:"source"`
 }
 
 type alertJob struct {
@@ -263,6 +267,9 @@ type AlertDispatcher struct {
 	store  *AlertStore
 	client *http.Client
 	queue  chan alertJob
+
+	// signSnapshot mints a fetchable snapshot URL for a webhook receiver.
+	signSnapshot func(cameraID, snapshotPath string) string
 
 	settingsMu  sync.Mutex
 	settings    AlertSettings
@@ -279,6 +286,15 @@ type smtpConfig struct {
 	Username string
 	Password string
 	From     string
+}
+
+// SetSnapshotSigner installs the hook that mints a signed snapshot URL for
+// outbound alerts.
+func (d *AlertDispatcher) SetSnapshotSigner(fn func(cameraID, snapshotPath string) string) {
+	if d == nil {
+		return
+	}
+	d.signSnapshot = fn
 }
 
 func NewAlertDispatcher(store *AlertStore) *AlertDispatcher {
@@ -348,6 +364,13 @@ func (d *AlertDispatcher) Notify(agentID string, data, metadata map[string]inter
 	payload := buildAlertPayload(agentID, data, metadata, createdAt)
 	if severityRank(payload.Severity) < severityRank(settings.MinSeverity) {
 		return
+	}
+	// A webhook receiver cannot open a snapshot that needs a session, so sign one
+	// for the camera's owner. The link expires; SnapshotURL stays as it was.
+	if payload.SnapshotPath != "" && d.signSnapshot != nil {
+		if signed := d.signSnapshot(payload.CameraID, payload.SnapshotPath); signed != "" {
+			payload.SnapshotSignedURL = signed
+		}
 	}
 	if payload.EventID != "" {
 		d.seenMu.Lock()
@@ -493,7 +516,7 @@ func (d *AlertDispatcher) sendEmail(settings AlertSettings, payload AlertPayload
 	body := fmt.Sprintf(
 		"Event: %s\nCamera: %s\nSeverity: %s\nKind: %s\n%s\nSnapshot: %s\nTime: %s\n",
 		payload.EventID, payload.CameraID, payload.Severity, payload.EventKind,
-		payload.ActivityBrief, payload.SnapshotURL, payload.CreatedAt,
+		payload.ActivityBrief, firstNonEmpty(payload.SnapshotSignedURL, payload.SnapshotURL), payload.CreatedAt,
 	)
 	msg := strings.Join([]string{
 		"From: " + d.smtp.From,

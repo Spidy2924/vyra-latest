@@ -161,6 +161,7 @@ func initSchema(db *sql.DB) error {
 		email TEXT NOT NULL UNIQUE,
 		password_hash TEXT NOT NULL,
 		name TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT 'viewer',
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);

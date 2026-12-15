@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -31,6 +32,24 @@ func handleAuthorizeAPI(w http.ResponseWriter, r *http.Request, cfg *Config, rel
 	if err != nil {
 		log.Printf("[HTTP] Token validation failed: %v", err)
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
+		return
+	}
+
+	// Authorizing a node writes its owner, so a read-only account may not do it.
+	// The role gate covers this route at the HTTP boundary; the check lives here
+	// too so a new listener or a direct mount cannot skip it.
+	if relay == nil || relay.authStore == nil {
+		http.Error(w, "Authorization unavailable", http.StatusInternalServerError)
+		return
+	}
+	role, err := relay.authStore.GetUserRole(claims.UserID)
+	if err != nil {
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return
+	}
+	if role != RoleOwner && role != RoleAdmin {
+		log.Printf("[Auth] User %d (%s) may not authorize node %s", claims.UserID, role, r.URL.Path)
+		http.Error(w, "Only an owner or admin can authorize a node", http.StatusForbidden)
 		return
 	}
 
@@ -159,4 +178,31 @@ func requireAuth(w http.ResponseWriter, r *http.Request, cfg *Config, authStore 
 		return 0, err
 	}
 	return claims.UserID, nil
+}
+
+// requireWorkerAuth authenticates a worker-to-relay call with the shared
+// WORKER_SECRET, sent as X-Worker-Secret or as a bearer token. It is used by the
+// snapshot upload route, which any process that can reach the port could
+// otherwise use to write files into the evidence store.
+func requireWorkerAuth(w http.ResponseWriter, r *http.Request, relay *Relay) bool {
+	expected := ""
+	if relay != nil && relay.config != nil {
+		expected = strings.TrimSpace(relay.config.WorkerSecret)
+	}
+	if expected == "" {
+		http.Error(w, "worker authentication is not configured", http.StatusServiceUnavailable)
+		return false
+	}
+	presented := strings.TrimSpace(r.Header.Get("X-Worker-Secret"))
+	if presented == "" {
+		if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+			presented = strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		}
+	}
+	if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(expected)) != 1 {
+		log.Printf("[HTTP] Refused worker call to %s from %s: bad or missing WORKER_SECRET", r.URL.Path, r.RemoteAddr)
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return false
+	}
+	return true
 }

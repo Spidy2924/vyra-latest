@@ -89,8 +89,10 @@ docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt
 Store the password and delete that file. The bootstrap only runs while the
 database has no users, so it will not overwrite an existing account. There is
 no password-change endpoint yet: to pick a different password, set
-`ADMIN_PASSWORD` before the first start or remove the relay volume and start
-again.
+`ADMIN_PASSWORD` before the first start and remove only the account, or start
+over. Starting over means deleting the `relay_data` volume, which erases every
+camera, snapshot, clip, event and Timeline record on the box, so treat it as a
+last resort and back the volume up first.
 
 To add more accounts, set `SIGNUP_ENABLED=true` temporarily and use the
 dashboard's register form (or `POST /auth/register`), then set it back to
@@ -356,9 +358,60 @@ derived from `JWT_SECRET`, so rotating that secret invalidates every signed URL.
 `Cache-Control: private`, so no shared cache holds a snapshot.
 
 If you had bookmarked a snapshot URL with `?token=`, it will 401 now: reload the
-dashboard, which mints a fresh signed URL. The alert webhook payload carries the
-relative snapshot path and no credential, so a webhook receiver needs its own
-way in (a session or a `/storage/sign` call) to fetch the image.
+dashboard, which mints a fresh signed URL.
+
+**Media follows camera ownership.** A snapshot or clip belongs to one camera,
+and a camera belongs to one account. A signed URL is only minted for the camera's
+owner, the signature binds the account and the camera as well as the file, and
+the media handlers re-check ownership on every request, so moving a camera to
+another account invalidates URLs that are already out there. `GET /cameras` lists
+only the requester's cameras, so the dashboard never offers one whose evidence it
+cannot open. An object the relay cannot attribute to a camera is not served at
+all.
+
+Two consequences worth knowing before you add a second account:
+
+- Cameras are per-owner now. A second account starts with no cameras and cannot
+  see or fetch the first account's evidence. There is no sharing model yet, so
+  each account has its own cameras and their media.
+- Events, sightings, persons and the timeline are still workspace-wide: they are
+  not filtered by camera ownership, so a second account can see that an event
+  happened on a camera it cannot open the snapshot for. Per-camera sharing (and
+  scoping those feeds) is the next step, not something this release claims.
+
+**Alert webhooks carry a fetchable snapshot URL.** The webhook payload gained
+`snapshot_signed_url`: a 24-hour signed link scoped to the camera's owner, so a
+receiver can fetch the image without a session. `snapshot_url` is unchanged (the
+relative path) for consumers that already join it with their own relay base. Set
+`PUBLIC_API_URL` (for example `https://cam.example.com`) to make the signed link
+absolute; without it the link is relative to the relay.
+
+**Roles: owner, admin, viewer.** The first account on a fresh install is the
+`owner`. Accounts created through signup start as `viewer`, which is read-only:
+a viewer can read events, cameras and evidence it owns, sign a media URL for a
+camera it can see, and nothing else. Any non-GET request outside a small
+allowlist (login, signup, logout, media signing, worker snapshot upload) is
+refused with 403 for a viewer. Every entry on that allowlist authenticates
+itself inside its handler, because the gate skips it: the sign-in routes take a
+credential, media signing calls the session check, and the snapshot upload
+requires the worker secret. Authorizing a node writes its owner, so it is not on
+the allowlist and additionally requires an owner or admin inside the handler.
+`owner` and `admin` can change the box; only an `owner` can change roles, and the
+last owner cannot be demoted.
+
+```bash
+# who is on this box
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8020/users
+
+# make an account an admin (owner only)
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"role":"admin"}' http://localhost:8020/users/2/role
+```
+
+Roles are checked at the HTTP boundary and again where camera access is decided,
+so an admin can open any camera on the box while a viewer only reaches the
+cameras it owns. Upgrading an existing database adds the column and makes the
+oldest account the owner, which is the account bootstrap created.
 
 **The first-run admin password is never logged.** On a fresh database the relay
 writes it to `<APP_DIR>/first-run-admin.txt` (mode 0600) and logs only the path.
@@ -416,6 +469,7 @@ value. The important ones:
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | empty | First-run account; only used on an empty database |
 | `SIGNUP_ENABLED` | `false` | Allow `POST /auth/register` |
 | `ALLOWED_ORIGINS` | empty | Extra WebSocket origins, comma separated; `DASHBOARD_URL` is always allowed |
+| `PUBLIC_API_URL` | empty | Public base URL for outbound links (the signed snapshot URL in an alert) |
 | `CREDENTIAL_KEY` | empty | Encrypts camera passwords at rest. Empty means camera passwords cannot be saved |
 | `DEFAULT_PROCESSING_FPS` | `5` | Detection rate for new cameras (1 – 60) |
 | `CV_FRAME_BATCH_SIZE` | `4` | Frames per dispatch |
@@ -494,11 +548,13 @@ this already.
 `-tags sqlite_fts5`. Knowledge-base search falls back to `LIKE` until you
 rebuild with the tag.
 
-**No account to log in with:** The bootstrap only runs on an empty database.
-To retrieve the generated first-run password, read the mode-0600 file with
-`docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt`, or
-delete the `relay_data` volume and start again with `ADMIN_EMAIL` and
-`ADMIN_PASSWORD` set.
+**No account to log in with** — the bootstrap only runs on an empty database, so
+an existing install keeps its existing account. The generated first-run password
+is in `/var/lib/vyra/relay/first-run-admin.txt` inside the `relay_data` volume
+(`docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt`), never
+in the log. Deleting the `relay_data` volume does force a fresh bootstrap, but it
+also deletes every camera, snapshot, clip, event and Timeline record on the box,
+so it is a last resort, not a login fix.
 
 **Cameras drop frames** — lower `processing_fps` for that camera (1 – 5 on
 CPU), or lower `OBJECT_DET_IMG_SIZE` to 480.
@@ -538,9 +594,12 @@ These are known and not fixed in this tree:
 - A clip needs the relay to have been recording when the event happened: events
   from before a restart, or older than the segment cache, have no clip.
 - Single-user ownership: no roles, teams or per-camera sharing.
-- There is no per-user authorization on snapshots and clips beyond "signed in":
-  any signed-in account can fetch any camera's evidence. Roles and per-camera
-  sharing are still open.
+- Camera media is per-owner (admins see all), but there is no per-camera sharing:
+  no way to give one viewer access to one camera short of making it the owner or
+  giving it a managing role. Events, sightings, persons and the timeline are
+  still workspace-wide rather than filtered per camera.
+- The dashboard does not hide controls a viewer cannot use yet; the API refuses
+  them with 403, so the UI shows the action and then the error.
 
 ## License
 

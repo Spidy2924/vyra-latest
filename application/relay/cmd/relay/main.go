@@ -71,6 +71,12 @@ func main() {
 	r := relay.NewRelay()
 
 	authStore := relay.NewAuthStore(r.GetDB().DB)
+	// Roles: add the column on an existing database and make the oldest account
+	// the owner, which is the account bootstrap created.
+	if err := authStore.EnsureRolesMigration(); err != nil {
+		log.Fatalf("[Main] Could not set up user roles: %v", err)
+	}
+	r.SetAuthStore(authStore)
 
 	// The dev@local account only exists for dev impersonation. Creating it on
 	// every install leaves a seeded account whose random password nobody ever

@@ -64,6 +64,9 @@ type Config struct {
 	// anything in ALLOWED_ORIGINS. An upgrade with no Origin header (a native
 	// client, a node, curl) is allowed; a browser origin must be on the list.
 	AllowedOrigins []string
+	// PublicAPIURL, when set, makes outbound links (the signed snapshot URL in an
+	// alert) absolute instead of relative to whatever the receiver assumes.
+	PublicAPIURL string
 
 	// Process lifecycle policy
 	ProcessSelfHealEnabled       bool          // PROCESS_SELF_HEAL_ENABLED (default: false)
@@ -271,6 +274,7 @@ func LoadConfig() (*Config, error) {
 		EnginePort:                   enginePort,
 		WorkerSecret:                 workerSecret,
 		AllowedOrigins:               allowedOrigins,
+		PublicAPIURL:                 strings.TrimSpace(os.Getenv("PUBLIC_API_URL")),
 		ProcessSelfHealEnabled:       processSelfHealEnabled,
 		ProcessAutoStartDependencies: processAutoStartDependencies,
 		ProcessAutoStartEngine:       processAutoStartEngine,
