@@ -56,6 +56,12 @@ type Relay struct {
 	// Outbound alerts (webhook / email) for persisted events
 	alerts *AlertDispatcher
 
+	// Retention policy for snapshots, events and alert records
+	retention *RetentionService
+
+	// Event clips: rolling fMP4 segment cache plus ffmpeg -c copy cuts
+	clips *ClipService
+
 	// Shared cross-camera person identity service (recognized + unknown IDs)
 	personIdentityService *PersonIdentityService
 	metrics               *RuntimeMetrics
@@ -402,10 +408,21 @@ func (r *Relay) initializeCV() {
 	r.snapshotManager = cv.NewSnapshotManager(snapshotDir)
 	log.Printf("[Relay] Snapshot storage initialized: %s", snapshotDir)
 
+	// Event clips: cache segments per camera and cut a clip per event.
+	r.clips = NewClipService(r, LoadClipConfig())
+	r.clips.EnsureSchema()
+
+	// Retention: delete old snapshots and events, never touching locked evidence.
+	r.retention = NewRetentionService(r, LoadRetentionConfig())
+	r.retention.Start()
+
 	// Outbound alerts: fired for exactly the events that reach the database.
 	r.alerts = NewAlertDispatcher(NewAlertStore(r.db.DB))
 	r.cvWorkerRegistry.SetPersistedEventHook(func(agentID string, data, metadata map[string]interface{}, createdAt time.Time) {
 		r.alerts.Notify(agentID, data, metadata, createdAt)
+		eventID, _ := metadata["event_id"].(string)
+		serviceID, _ := metadata["service_id"].(string)
+		r.clips.ScheduleForEvent(agentID, eventID, serviceID, createdAt)
 	})
 
 	// Close the circular deps
@@ -727,9 +744,23 @@ func (r *Relay) startFrameExtractorForStream(stream *realtime.RealtimeStream) {
 		case <-r.shutdown:
 			frameExtractor.Close()
 		case <-frameExtractor.DoneChan():
-			return
+		}
+		if r.clips != nil {
+			r.clips.StopRecorder(service.ID)
 		}
 	}()
+
+	if r.clips != nil {
+		if cam, err := r.cameraTable.GetCameraByID(service.ID); err == nil {
+			nodeID := cam.ManagedNodeID
+			if nodeID == "" && len(cam.NodeIDs) > 0 {
+				nodeID = cam.NodeIDs[0]
+			}
+			if nodeID != "" {
+				r.clips.StartRecorder(service, nodeID)
+			}
+		}
+	}
 
 	log.Printf("[Relay] Started frame extraction for service %s (batchSize=%d, extractInterval=%v, vlm_fps=%.2f)",
 		service.ID, r.config.BatchSize, extractInterval, vlmFPS)

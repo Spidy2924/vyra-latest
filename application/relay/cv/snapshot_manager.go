@@ -48,35 +48,70 @@ func (sm *SnapshotManager) GetSnapshotPath(relativePath string) string {
 	return filepath.Join(sm.baseDir, relativePath)
 }
 
-// DeleteOldSnapshots removes snapshots older than the specified number of days
-// Can be called periodically to manage disk space
-func (sm *SnapshotManager) DeleteOldSnapshots(daysToKeep int) error {
-	cutoffDate := time.Now().AddDate(0, 0, -daysToKeep)
+// BaseDir returns the directory snapshots are written into.
+func (sm *SnapshotManager) BaseDir() string {
+	return sm.baseDir
+}
 
-	entries, err := os.ReadDir(sm.baseDir)
+// DeleteOldSnapshots removes snapshots older than the specified number of days.
+// Callers that hold evidence locks should use PruneSnapshots with the protected
+// relative paths instead, so locked evidence survives.
+func (sm *SnapshotManager) DeleteOldSnapshots(daysToKeep int) error {
+	_, _, err := PruneSnapshots(sm.baseDir, time.Now().AddDate(0, 0, -daysToKeep), nil)
+	return err
+}
+
+// PruneSnapshots deletes snapshot files in date directories older than cutoff.
+// Paths listed in protected (relative form "YYYY-MM-DD/file.jpg") are kept, and
+// a date directory is removed only when nothing in it is left. Returns how many
+// files were removed and how many bytes that freed.
+func PruneSnapshots(baseDir string, cutoff time.Time, protected map[string]struct{}) (int, int64, error) {
+	entries, err := os.ReadDir(baseDir)
 	if err != nil {
-		return fmt.Errorf("failed to read snapshot directory: %w", err)
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, fmt.Errorf("failed to read snapshot directory: %w", err)
 	}
 
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	removed := 0
+	var freed int64
+	for _, dayEntry := range entries {
+		if !dayEntry.IsDir() {
 			continue
 		}
-
-		// Parse directory name as date (YYYY-MM-DD)
-		dirDate, err := time.Parse("2006-01-02", entry.Name())
-		if err != nil {
-			continue // Skip non-date directories
+		dirDate, err := time.Parse("2006-01-02", dayEntry.Name())
+		if err != nil || !dirDate.Before(cutoff) {
+			continue
 		}
-
-		// Delete if older than cutoff
-		if dirDate.Before(cutoffDate) {
-			dirPath := filepath.Join(sm.baseDir, entry.Name())
-			if err := os.RemoveAll(dirPath); err != nil {
-				return fmt.Errorf("failed to delete old snapshot directory %s: %w", entry.Name(), err)
+		dayDir := filepath.Join(baseDir, dayEntry.Name())
+		files, err := os.ReadDir(dayDir)
+		if err != nil {
+			continue
+		}
+		kept := 0
+		for _, f := range files {
+			if f.IsDir() {
+				kept++
+				continue
 			}
+			rel := dayEntry.Name() + "/" + f.Name()
+			if _, ok := protected[rel]; ok {
+				kept++
+				continue
+			}
+			if info, statErr := f.Info(); statErr == nil {
+				freed += info.Size()
+			}
+			if err := os.Remove(filepath.Join(dayDir, f.Name())); err != nil {
+				kept++
+				continue
+			}
+			removed++
+		}
+		if kept == 0 {
+			_ = os.Remove(dayDir)
 		}
 	}
-
-	return nil
+	return removed, freed, nil
 }

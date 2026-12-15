@@ -213,6 +213,114 @@ Email needs `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`,
 the Alerts tab (or `ALERT_EMAIL_TO`). Without SMTP configured, an email
 recipient produces a recorded failure rather than silence.
 
+## Clips
+
+Every event can come with a video clip: fifteen seconds before it and
+forty-five after. The relay keeps a rolling cache of short fMP4 segments per
+camera and, once the post-event window has passed, concatenates the segments
+covering the event into one MP4 with `ffmpeg -c copy`. Nothing is re-encoded, so
+a clip costs no GPU and very little CPU. It is a copy of bytes the camera
+already sent.
+
+How it runs:
+
+- While a camera has an agent running, the relay starts a second ffmpeg per
+  camera that records the same stream into `CLIP_SEGMENT_SECONDS`-long segments
+  under `storage/segments/<camera>/`. It reaches the camera through the same
+  bridge the frame extractor uses, so the camera still needs no inbound port.
+- The segment cache is trimmed by age (`CLIP_CACHE_SECONDS`) and by total size
+  across all cameras (`CLIP_CACHE_MAX_MB`), so it stays flat between events
+  instead of growing.
+- When an event is persisted, the relay marks it `clip_status: pending` and
+  schedules the cut for `CLIP_POST_SECONDS` after the event.
+- The cut writes `storage/clips/YYYY-MM-DD/clip_<event>.mp4` and puts
+  `clip_path`, `clip_status: ready` and `clip_seconds` into the event metadata,
+  the same way a snapshot is attached.
+- Stopping the agent stops the recorder and drops that camera's segments.
+
+| Setting | Default | What it covers |
+| --- | --- | --- |
+| `CLIPS_ENABLED` | `true` | Master switch. Off means no segments and no clips |
+| `CLIP_SEGMENT_SECONDS` | `2` | Segment length. Shorter gives a tighter cut, more files |
+| `CLIP_CACHE_SECONDS` | `120` | How much past footage is kept per camera |
+| `CLIP_CACHE_MAX_MB` | `512` | Total segment bytes across all cameras |
+| `CLIP_PRE_SECONDS` | `15` | Footage before the event |
+| `CLIP_POST_SECONDS` | `45` | Footage after the event |
+
+Reading a clip:
+
+```bash
+# Status for one event (404 with {"status":"pending"} until the cut lands)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8020/events/$EVENT_ID/clip
+
+# The file itself; add &download=1 to save it instead of playing it
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8020/storage/clips/2026-02-11/clip_$EVENT_ID.mp4"
+```
+
+In the dashboard the clip sits next to the snapshot on the event card in
+Investigate > Events: a `Clip 24s` chip that downloads it, or `Clip pending`
+until the cut lands.
+
+**What it costs on disk.** The clip is a copy of the camera's own stream at the
+camera's own bitrate. The 1 fps processing rate does not shrink it: detection
+samples the stream, the recorder records it. Two separate numbers:
+
+- The rolling cache, which is flat and independent of how many events happen:
+  `CLIP_CACHE_SECONDS x bitrate`, so 120 s at 2 Mbps is about 30 MB per camera.
+  With the default `CLIP_CACHE_MAX_MB` of 512 that cache holds roughly 16
+  cameras at 2 Mbps before it starts evicting early.
+- The clips themselves: one 60 s window at the camera's bitrate. At 2 Mbps that
+  is about 15 MB per event; at the 1.15 Mbps of the 1280x720 demo stream,
+  about 8.6 MB. A camera producing 20 events a day costs roughly 300 MB a day
+  at 2 Mbps, 9 GB a month. 100 events a day is about 1.5 GB a day.
+
+Clips die with their events. The retention sweep below deletes the clip file and
+its row whenever it deletes the event, and an evidence lock protects both.
+
+Two honest limits. The cut is segment-aligned, because nothing is re-encoded, so
+a 60 s window comes out at 60 s plus up to one segment (the measured 10 s window
+produced a 12 s clip from six 2 s segments). And the cache is memory-of-the-moment:
+an event older than `CLIP_CACHE_SECONDS` that the relay did not see live, and
+anything from before a relay restart, has no segments left to cut.
+
+## Retention
+
+The box deletes what it no longer needs on a timer, and on demand:
+
+| Setting | Default | What it covers |
+| --- | --- | --- |
+| `SNAPSHOT_RETENTION_DAYS` | 7 | JPEG snapshots in `storage/snapshots/YYYY-MM-DD/` |
+| `EVENT_RETENTION_DAYS` | 30 | `agent_events` and the Timeline sightings derived from them |
+| `ALERT_RETENTION_DAYS` | 30 | `alert_deliveries` rows |
+| (events) | - | Clips in `storage/clips/` go with the event they belong to |
+| `RETENTION_SWEEP_INTERVAL_MINUTES` | 360 | How often the sweep runs (the first one a minute after boot) |
+| `RETENTION_ENABLED` | true | Set false to turn the whole policy off |
+
+`0` days means keep that class forever.
+
+**Evidence locks win.** Anything a live Timeline evidence lock points at is
+never deleted, and neither is the event behind it: the sweep resolves locked
+moments to their events and snapshot files first and skips them. An expired lock
+protects nothing. Snapshots are pruned file by file, not directory by directory,
+so one locked file does not pin a whole day and one unlocked file does not take a
+locked one with it.
+
+Every sweep logs what it removed:
+
+```
+[Retention] Sweep done in 12ms: 84 snapshot(s) (12.4 MB), 1203 event(s),
+  980 sighting(s), 1198 clip(s), 12 alert record(s) removed; 3 event(s) and
+  3 snapshot(s) held by evidence locks
+```
+
+Inspect or trigger it:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8020/system/retention
+curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8020/system/retention/sweep
+```
+
 ## Configuration
 
 `.env` in the repository root is read by Compose. `.env.example` lists every
@@ -226,7 +334,13 @@ value. The important ones:
 | `SIGNUP_ENABLED` | `false` | Allow `POST /auth/register` |
 | `DEFAULT_PROCESSING_FPS` | `5` | Detection rate for new cameras (1 – 60) |
 | `CV_FRAME_BATCH_SIZE` | `4` | Frames per dispatch |
-| `SNAPSHOT_RETENTION_DAYS` | `7` | Setting exists; nothing deletes snapshots yet |
+| `SNAPSHOT_RETENTION_DAYS` | `7` | Snapshot retention, enforced by the sweep |
+| `EVENT_RETENTION_DAYS` | `30` | Event and Timeline sighting retention |
+| `RETENTION_SWEEP_INTERVAL_MINUTES` | `360` | Sweep cadence |
+| `CLIPS_ENABLED` | `true` | Record event clips at all |
+| `CLIP_SEGMENT_SECONDS` | `2` | Cached segment length |
+| `CLIP_CACHE_SECONDS` / `CLIP_CACHE_MAX_MB` | `120` / `512` | Rolling segment cache, by age and total size |
+| `CLIP_PRE_SECONDS` / `CLIP_POST_SECONDS` | `15` / `45` | Clip window around the event |
 | `DASHBOARD_URL` | `http://localhost:5173` | Used for CORS and links |
 | `VITE_RELAY_API_URL` | `http://localhost:8020` | Baked into the dashboard at build time |
 | `LLM_MODEL_ID` | `google/gemma-3-1b-it` | Ask-AI model |
@@ -333,8 +447,10 @@ PPE agent" in the dashboard.
 These are known and not fixed in this tree:
 
 - Alerts are webhook and email only. No SMS, push or chat integrations yet.
-- Snapshots only, no video clips. Retention settings are parsed but nothing
-  deletes old data yet.
+- Clips are single-camera and cut at segment boundaries, so a clip is the window
+  plus up to one segment. There is no cross-camera clip stitching.
+- A clip needs the relay to have been recording when the event happened: events
+  from before a restart, or older than the segment cache, have no clip.
 - Single-user ownership: no roles, teams or per-camera sharing.
 - Camera credentials are stored in plaintext in SQLite, and snapshot URLs carry
   the session token in the query string. Run this on a trusted network.

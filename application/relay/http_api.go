@@ -282,6 +282,19 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 	})
 
 	// Authentication endpoints
+	mux.HandleFunc("/system/retention", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleRetentionStatus(w, r, relay)
+	})
+	mux.HandleFunc("/system/retention/sweep", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleRetentionSweep(w, r, relay)
+	})
+
 	mux.HandleFunc("/alerts/settings", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
 			return
@@ -400,6 +413,19 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 	})
 
 	// Event count (must be before /events catch-all)
+	mux.HandleFunc("/events/", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/events/")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) == 2 && parts[0] != "" && parts[1] == "clip" {
+			handleEventClip(w, r, relay, parts[0])
+			return
+		}
+		http.Error(w, "Not found", http.StatusNotFound)
+	})
+
 	mux.HandleFunc("/events/count", func(w http.ResponseWriter, r *http.Request) {
 		userID, err := requireAuth(w, r, cfg, authStore)
 		if err != nil {
@@ -662,6 +688,17 @@ func StartHTTPAPIServer(relay *Relay, addr string, cfg *Config) (*http.Server, e
 
 	// Snapshot storage endpoints
 	// GET /storage/snapshots/{date}/{filename} - Serve snapshot images (protected)
+	mux.HandleFunc("/storage/clips/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, err := requireAuth(w, r, cfg, authStore); err != nil {
+			return
+		}
+		handleGetClip(w, r, relay)
+	})
+
 	mux.HandleFunc("/storage/snapshots/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

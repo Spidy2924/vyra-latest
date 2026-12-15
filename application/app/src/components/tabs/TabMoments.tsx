@@ -16,10 +16,13 @@ import {
   getToken,
   type AgentEvent
 } from '../../shared';
-import { FiCamera, FiClock, FiFilter, FiAlertTriangle, FiCheckCircle, FiActivity, FiX, FiZoomIn, FiSearch, FiUser, FiCalendar } from 'solid-icons/fi';
+import { FiCamera, FiClock, FiFilter, FiAlertTriangle, FiCheckCircle, FiActivity, FiX, FiZoomIn, FiSearch, FiUser, FiCalendar, FiFilm, FiDownload } from 'solid-icons/fi';
 
 interface MomentWithSnapshot extends AgentEvent {
   snapshot_url?: string;
+  clip_path?: string;
+  clip_status?: string;
+  clip_seconds?: number;
 }
 
 // ── Snapshot URL builder ─────────────────────────────────────────────────────
@@ -28,6 +31,27 @@ const buildSnapshotUrl = (path: string) => {
   const base = relay(`/storage/snapshots/${path}`);
   const token = getToken();
   return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+};
+
+// ── Clip helpers ─────────────────────────────────────────────────────────────
+// A clip is cut after the event window closes, so an event can arrive before its
+// clip exists. metadata.clip_path is filled in when the cut lands.
+const buildClipUrl = (path: string, download = false) => {
+  const base = relay(`/storage/clips/${path}`);
+  const token = getToken();
+  const q = new URLSearchParams();
+  if (token) q.set('token', token);
+  if (download) q.set('download', '1');
+  return q.toString() ? `${base}?${q.toString()}` : base;
+};
+
+const clipMeta = (e: AgentEvent) => {
+  const m = e as MomentWithSnapshot;
+  const md: any = (m.metadata as any) || {};
+  const path = m.clip_path || md.clip_path || '';
+  const status = m.clip_status || md.clip_status || '';
+  const seconds = m.clip_seconds ?? md.clip_seconds ?? 0;
+  return { path, status, seconds };
 };
 
 // ── Image viewer ─────────────────────────────────────────────────────────────
@@ -162,6 +186,31 @@ const TabMoments: Component = () => {
   const [dateLoading, setDateLoading] = createSignal(false);
   const [viewingImage, setViewingImage] = createSignal<string | null>(null);
   const [dbSearching, setDbSearching] = createSignal(false);
+  // Clips cut after the fact: event id -> clip path, filled in when the cut lands.
+  const [clipPaths, setClipPaths] = createSignal<Record<string, string>>({});
+  const [clipBusy, setClipBusy] = createSignal<string | null>(null);
+
+  const clipPathFor = (e: AgentEvent) => clipPaths()[e.id] || clipMeta(e).path;
+  const clipStatusFor = (e: AgentEvent) => (clipPathFor(e) ? 'ready' : clipMeta(e).status);
+
+  const fetchClip = async (e: AgentEvent) => {
+    setClipBusy(e.id);
+    try {
+      const res = await fetch(relay(`/events/${e.id}/clip`), {
+        headers: { Authorization: `Bearer ${getToken()}` }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.status === 'ready' && data?.path) {
+        setClipPaths((prev) => ({ ...prev, [e.id]: data.path }));
+        window.open(buildClipUrl(data.path, true), '_blank');
+      }
+    } catch {
+      // leave the chip in its pending state; the next click retries
+    } finally {
+      setClipBusy(null);
+    }
+  };
   const [showAdvancedFilters, setShowAdvancedFilters] = createSignal(false);
 
   let unsubscribe: (() => void) | null = null;
@@ -730,6 +779,33 @@ const TabMoments: Component = () => {
                                 </span>
                               )}
                             </For>
+                            <Show when={clipPathFor(e)}>
+                              <a
+                                href={buildClipUrl(clipPathFor(e), true)}
+                                target="_blank"
+                                rel="noreferrer"
+                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-violet-900/20 border border-violet-700/45 text-violet-200 hover:bg-violet-800/30 transition-colors"
+                                title="Download the clip for this event"
+                              >
+                                <FiFilm size={9} />
+                                Clip
+                                <Show when={clipMeta(e).seconds > 0}>
+                                  {' '}{Math.round(clipMeta(e).seconds)}s
+                                </Show>
+                                <FiDownload size={9} />
+                              </a>
+                            </Show>
+                            <Show when={!clipPathFor(e) && (clipStatusFor(e) === 'pending' || clipStatusFor(e) === 'cutting')}>
+                              <button
+                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-neu-850 border border-neu-700 text-neu-400 hover:text-violet-300 hover:border-violet-500/40 transition-colors disabled:opacity-60"
+                                onClick={() => void fetchClip(e)}
+                                disabled={clipBusy() === e.id}
+                                title="The clip is cut a few seconds after the event; click to check again"
+                              >
+                                <FiFilm size={9} />
+                                {clipBusy() === e.id ? 'Checking...' : 'Clip pending'}
+                              </button>
+                            </Show>
                             <For each={personNames}>
                               {(name) => (
                                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-900/20 border border-blue-700/35 text-blue-300">
