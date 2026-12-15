@@ -6,6 +6,18 @@
 - `llm`: Ask-AI local LLM worker (`google/gemma-3-1b-it`)
 - `gpu`: tag for GPU-heavy services (same services can also run under `cv`/`llm`)
 
+No GPU is required. The worker image builds with CPU torch wheels and the
+person detector defaults to `yolov8n` at 640. Detection FPS, batch size and
+queue depth are set for CPU in `docker-compose.yml`; see "Running without a GPU"
+in the root README for the GPU values.
+
+## First login
+The relay creates the first account on an empty database. Set `ADMIN_EMAIL` and
+`ADMIN_PASSWORD` in `.env`, or leave `ADMIN_PASSWORD` empty and read the
+generated password from `docker compose logs relay | grep -i bootstrap` (it is
+also written to `/var/lib/vyra/relay/first-run-admin.txt` in the `relay_data`
+volume). Signups stay disabled unless `SIGNUP_ENABLED=true`.
+
 ## Start
 ```bash
 # Core platform only

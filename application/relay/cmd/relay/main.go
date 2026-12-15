@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -64,17 +65,27 @@ func main() {
 
 	r := relay.NewRelay()
 
-	// Ensure dev user exists (for dev impersonation mode)
 	authStore := relay.NewAuthStore(r.GetDB().DB)
-	devUser, err := authStore.EnsureDevUser()
-	if err != nil {
-		log.Printf("[Main] Warning: Failed to ensure dev user: %v", err)
-	} else {
-		log.Printf("[Main] Dev user 'dev@local' is ready")
+
+	// The dev@local account only exists for dev impersonation. Creating it on
+	// every install leaves a seeded account whose random password nobody ever
+	// sees, so it is gated behind DEV_IMPERSONATE.
+	var devUser *relay.User
+	if config.DevImpersonate != "" {
+		devUser, err = authStore.EnsureDevUser()
+		if err != nil {
+			log.Printf("[Main] Warning: Failed to ensure dev user: %v", err)
+		} else {
+			log.Printf("[Main] Dev user 'dev@local' is ready")
+		}
+	}
+
+	if err := bootstrapFirstAdmin(authStore, config); err != nil {
+		log.Fatalf("[Main] %v", err)
 	}
 
 	// Create mock node for dev mode (for testing UI with impersonation)
-	if config.DevImpersonate != "" {
+	if config.DevImpersonate != "" && devUser != nil {
 		nodeTable := relay.NewNodeTable(r.GetDB().DB)
 		mockNode, devToken, err := nodeTable.EnsureDevMockNode(devUser.ID)
 		if err != nil {
@@ -183,6 +194,52 @@ func deleteDatabase() {
 	}
 
 	log.Printf("Database directory deleted: %s", dbDir)
+}
+
+// bootstrapFirstAdmin creates the first account on a fresh install.
+//
+// Signups are disabled by default, so without this a clean database has no
+// account anyone can log into. ADMIN_EMAIL / ADMIN_PASSWORD drive it when set;
+// otherwise a random password is generated, written to
+// <APP_DIR>/first-run-admin.txt (0600) and printed once in the log.
+func bootstrapFirstAdmin(authStore *relay.AuthStore, config *relay.Config) error {
+	count, err := authStore.CountUsers()
+	if err != nil {
+		return fmt.Errorf("failed to count users: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+
+	user, generatedPassword, created, err := authStore.BootstrapAdmin(
+		config.BootstrapAdminEmail, config.BootstrapAdminPassword, config.BootstrapAdminName,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to create the first admin account: %w", err)
+	}
+	if !created {
+		return nil
+	}
+
+	log.Printf("[Bootstrap] Created the first admin account: %s", user.Email)
+	if generatedPassword == "" {
+		log.Printf("[Bootstrap] Password taken from ADMIN_PASSWORD")
+		return nil
+	}
+
+	credentialsPath := filepath.Join(config.AppDir, "first-run-admin.txt")
+	body := fmt.Sprintf(
+		"VYRA first-run admin\nemail: %s\npassword: %s\n\nStore this password somewhere safe, then delete this file.\nTo choose your own instead, set ADMIN_EMAIL and ADMIN_PASSWORD before the first start.\n",
+		user.Email, generatedPassword,
+	)
+	if err := os.WriteFile(credentialsPath, []byte(body), 0600); err != nil {
+		log.Printf("[Bootstrap] WARNING: could not write %s: %v", credentialsPath, err)
+	}
+	log.Printf("[Bootstrap] ============================================================")
+	log.Printf("[Bootstrap] Generated admin password: %s", generatedPassword)
+	log.Printf("[Bootstrap] Also saved to %s", credentialsPath)
+	log.Printf("[Bootstrap] ============================================================")
+	return nil
 }
 
 func writeDevNodeConfig(token string) (string, error) {

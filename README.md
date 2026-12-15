@@ -1,70 +1,164 @@
 # VYRA
 
-VYRA is a self-hosted AI camera platform with a Go relay API, Solid/Vite dashboard, Bun-based engine distributor, and optional Python CV/LLM workers.
+VYRA is a self-hosted AI camera platform. A Go relay serves the API, keeps the
+database, holds the frame store and streams video to the browser. A Solid/Vite
+dashboard is the UI. A Bun engine dispatches inference jobs, and Python workers
+run the models (PPE detection, person detection, face recognition, VLM
+description, embeddings, RAG reranking, Ask-AI).
 
-## Quick Start
+It runs without a GPU. Every worker on the product path picks `cpu` on its own
+when no CUDA device is present; the CPU build is the default in this tree.
 
-Prerequisites:
+## Requirements
 
-- Git
-- Docker Engine with Docker Compose v2
-- NVIDIA GPU + CUDA runtime for real-time CV/LLM workers. The core profile can start without GPU workers.
+- Docker Engine with Compose v2 (the documented path), or
+- for local development: Go 1.24+ with a C compiler, Bun, Python 3.12, `uv`
 
-For local development without Docker, install Go, Bun, Python 3.12, and `uv`.
+A CUDA GPU is optional. With one, raise the frame rates and model sizes (see
+[Running without a GPU](#running-without-a-gpu) for the knobs).
 
-Run the core platform:
+## Quick start (Docker, no GPU)
 
 ```bash
 git clone <your-repo-url> VYRA
 cd VYRA
 cp .env.example .env
-docker compose --profile core up -d --build
+# edit .env: set JWT_SECRET and WORKER_SECRET, and ADMIN_PASSWORD if you want
+# to choose your own first password
+docker compose --profile core --profile cv up -d --build
 ```
 
 Open:
 
 - Dashboard: http://localhost:5173
-- Relay API: http://localhost:8020
-- Engine: http://localhost:5000/version
+- Relay API: http://localhost:8020 (`GET /flags` is the health check)
 
-Start optional workers:
+### The first login
+
+Signups are disabled by default, so the relay creates the first account on an
+empty database:
+
+- If `ADMIN_EMAIL` / `ADMIN_PASSWORD` are set in `.env`, that account is created.
+- Otherwise it creates `admin@vyra.local` with a random password, prints the
+  password once in the relay log, and writes it to
+  `/var/lib/vyra/relay/first-run-admin.txt` inside the `relay_data` volume
+  (mode 0600).
 
 ```bash
-# Core platform + CV workers
-docker compose --profile core --profile cv up -d --build
-
-# Core platform + CV workers + Ask-AI worker
-docker compose --profile core --profile cv --profile llm up -d --build
+docker compose logs relay | grep -i bootstrap
+docker compose exec relay cat /var/lib/vyra/relay/first-run-admin.txt
 ```
 
-Stop everything:
+Store the password and delete that file. The bootstrap only runs while the
+database has no users, so it will not overwrite an existing account. There is
+no password-change endpoint yet: to pick a different password, set
+`ADMIN_PASSWORD` before the first start or remove the relay volume and start
+again.
+
+To add more accounts, set `SIGNUP_ENABLED=true` temporarily and use the
+dashboard's register form (or `POST /auth/register`), then set it back to
+`false`.
+
+### Profiles
+
+| Profile | Services |
+| --- | --- |
+| `core` | relay (API + WebSocket), dashboard, engine |
+| `cv` | CV adapters and Python workers: PPE, person detection, VLM, face |
+| `llm` | Ask-AI worker (`google/gemma-3-1b-it`) |
+| `gpu` | extra tag on the same workers; nothing GPU-specific is required |
 
 ```bash
+docker compose --profile core up -d --build                    # platform only
+docker compose --profile core --profile cv up -d --build       # + CV
+docker compose --profile core --profile cv --profile llm up -d --build
 docker compose down
 ```
 
+Persistent relay state lives in the `relay_data` volume, not in the checkout.
+`docker-compose.resilient.yml` is an overlay that adds `restart: unless-stopped`
+to every service:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.resilient.yml up -d
+```
+
+## Running without a GPU
+
+The defaults in this tree are sized for CPU:
+
+| Knob | Where | CPU default | GPU value |
+| --- | --- | --- | --- |
+| Detection rate per camera | `DEFAULT_PROCESSING_FPS` (relay), then per camera in Settings | 5 | 15 – 20 |
+| Person detector | `MODEL_ID` (worker-objdet) | `yolov8n.pt` | `yolov8m.pt` |
+| Person detector input | `OBJECT_DET_IMG_SIZE` | 640 | 960 |
+| PPE input | `PPE_IMG_SIZE` | 640 | 640 |
+| Frames per dispatch | `CV_FRAME_BATCH_SIZE` (relay) | 4 | 10 |
+| Worker batch | `MAX_BATCH_SIZE` per worker in `docker-compose.yml` | 4 | 32 – 64 |
+| Jobs in flight per adapter | `MAX_IN_FLIGHT` / `MAX_QUEUE_SIZE` | 1 / 16 | 4 / 64 |
+
+Camera detection rates accept anything from 1 to 60 fps (`processing_fps` on
+the camera, or `PATCH /system/frame-interval` with `{"fps": 1}` to set them all
+at once). Below 15 fps the UI and API both accept the value now.
+
+The PPE detector is a fine-tuned yolov8m checkpoint
+(`hf://Hexmon/vyra-yolo-ppe-detection/best.pt`). There is no nano version with
+those 14 classes, so on CPU the win comes from input size and frame rate. If
+torch inference is too slow, point `PPE_MODEL_ID` at
+`hf://Hexmon/vyra-yolo-ppe-detection/best.onnx`, which runs the same weights
+through onnxruntime.
+
+The VLM worker (`worker_vlm.py`, SmolVLM2) is the one piece that is genuinely
+impractical on CPU: it needs about 9 GB of RAM and takes over a minute per
+image. Leave the `cv` VLM worker scaled to 0 on a CPU box, or accept that it
+describes frames very slowly.
+
+### Switching to CUDA wheels
+
+`engine/py/pyproject.toml` pins torch, torchvision and torchaudio to the
+`pytorch-cpu` index. To build for a GPU box, change those three source markers
+to `pytorch-cu128` (the index is already declared) and run `uv lock` in
+`engine/py`. Nothing in the worker code needs changing; device selection is
+automatic.
+
 ## Configuration
 
-Docker Compose reads `.env` from the repository root. Start from `.env.example` and replace at least `JWT_SECRET` and `WORKER_SECRET` for anything beyond a local throwaway run.
+`.env` in the repository root is read by Compose. `.env.example` lists every
+value. The important ones:
 
-Useful profiles:
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `JWT_SECRET` | `change-me-in-production` | Signs session tokens. Set it. |
+| `WORKER_SECRET` | `change-me` | Shared secret between engine and workers. Set it. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | empty | First-run account; only used on an empty database |
+| `SIGNUP_ENABLED` | `false` | Allow `POST /auth/register` |
+| `DEFAULT_PROCESSING_FPS` | `5` | Detection rate for new cameras (1 – 60) |
+| `CV_FRAME_BATCH_SIZE` | `4` | Frames per dispatch |
+| `SNAPSHOT_RETENTION_DAYS` | `7` | Setting exists; nothing deletes snapshots yet |
+| `DASHBOARD_URL` | `http://localhost:5173` | Used for CORS and links |
+| `VITE_RELAY_API_URL` | `http://localhost:8020` | Baked into the dashboard at build time |
+| `LLM_MODEL_ID` | `google/gemma-3-1b-it` | Ask-AI model |
 
-- `core`: relay API, dashboard, and engine distributor
-- `cv`: Python CV workers and relay adapters
-- `llm`: local Ask-AI worker
-- `gpu`: tag for GPU-heavy workers
+The relay refuses to start without `APP_DIR`, `FRAME_INTERVAL_SECONDS`,
+`RELAY_PORT`, `API_PORT` and `DASHBOARD_URL`; Compose sets all of them.
 
-Persistent relay state is stored in the Docker volume `relay_data`, not in the Git checkout.
+## Local development
 
-## Local Development
-
-Relay:
+Relay (needs cgo: `gcc` and `libc` headers, because the SQLite driver is cgo):
 
 ```bash
 cd application/relay
-go test ./...
-go run ./cmd/relay
+CGO_ENABLED=1 go build -tags sqlite_fts5 -o /tmp/relay ./cmd/relay
+CGO_ENABLED=1 go test -tags sqlite_fts5 ./...
+
+APP_DIR=/tmp/vyra-relay \
+FRAME_INTERVAL_SECONDS=0.2 RELAY_PORT=9020 API_PORT=8020 \
+DASHBOARD_URL=http://localhost:5173 \
+/tmp/relay
 ```
+
+`-tags sqlite_fts5` is required: the knowledge-base index is an FTS5 virtual
+table and is skipped without the tag.
 
 Dashboard:
 
@@ -82,21 +176,66 @@ bun install
 bun run start
 ```
 
-Python workers:
+Python workers (CPU wheels, no CUDA):
 
 ```bash
 cd engine/py
-uv sync
+uv sync --no-dev
 uv run python -m worker_object_detection
+uv run python -m worker_ppe
 ```
 
-The Python project uses the local `engine/py/transformers` source tree as an editable dependency for SAM3 support, so keep that directory in the repository. Virtual environments, downloaded model weights, logs, databases, and local `.env` files are ignored.
+The first CV run downloads model weights (yolov8n is a few MB; the PPE
+checkpoint is about 52 MB; SmolVLM2 is several GB).
 
-The first CV/LLM run may download several GB of model dependencies.
+## Troubleshooting
 
-## More Documentation
+**`Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.
+This is a stub`** — the relay was built without cgo. Build with
+`CGO_ENABLED=1` and a C compiler present. `application/relay/Dockerfile` does
+this already.
 
-- [Docker Compose guide](DOCKER_COMPOSE_GUIDE.md)
-- [Architecture](VYRA_ARCHITECTURE.md)
-- [Relay README](application/relay/README.md)
-- [Engine README](engine/README.md)
+**`no such module: fts5`** in the relay log — the binary was built without
+`-tags sqlite_fts5`. Knowledge-base search falls back to `LIKE` until you
+rebuild with the tag.
+
+**No account to log in with** — the bootstrap only runs on an empty database.
+Check `docker compose logs relay | grep -i bootstrap`, or delete the
+`relay_data` volume and start again with `ADMIN_EMAIL` and `ADMIN_PASSWORD`
+set.
+
+**Cameras drop frames** — lower `processing_fps` for that camera (1 – 5 on
+CPU), or lower `OBJECT_DET_IMG_SIZE` to 480.
+
+**Worker exits immediately** — check `docker compose logs worker-ppe`. Model
+downloads need outbound network on first run.
+
+## Repository layout
+
+```
+application/relay     Go relay: HTTP API, WebSocket, SQLite, frame store, WebRTC
+application/app       Solid/Vite dashboard
+application/node      Go node library used by the relay (replace target in go.mod)
+engine                Bun engine: worker registry and job dispatch
+engine/py             Python inference workers and their pyproject
+deploy                Kubernetes placeholders
+scripts               Helper scripts for local runs and smoke tests
+docs                  Design notes
+```
+
+## Known gaps
+
+These are known and not fixed in this tree:
+
+- No alert delivery: detections are visible in the dashboard only. No SMTP,
+  SMS, push or webhook path exists.
+- Snapshots only, no video clips. Retention settings are parsed but nothing
+  deletes old data yet.
+- Single-user ownership: no roles, teams or per-camera sharing.
+- Camera credentials are stored in plaintext in SQLite, and snapshot URLs carry
+  the session token in the query string. Run this on a trusted network.
+
+## License
+
+`application/` and `engine/` are AGPL-3.0. If you run a modified version as a
+network service, the license requires you to offer the source.

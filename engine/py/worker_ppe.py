@@ -820,6 +820,12 @@ def load_ai_model():
     conf    = _env_float("PPE_CONF", 0.35)
     iou     = _env_float("PPE_IOU", 0.45)
     max_det = _env_int("PPE_MAX_DET", 300)
+    # 640 is the ultralytics default and the CPU-friendly size. The PPE
+    # checkpoint is a fine-tuned yolov8m (the only published weights with the
+    # 14 PPE classes), so the CPU win comes from input size and frame rate, not
+    # from a smaller model. PPE_MODEL_ID can point at best.onnx in the same HF
+    # repo to run the same weights through onnxruntime instead of torch.
+    imgsz   = _env_int("PPE_IMG_SIZE", 640)
 
     # Resolve hf:// URIs — ultralytics.YOLO doesn't understand them natively
     if _model_id.startswith("hf://"):
@@ -834,7 +840,7 @@ def load_ai_model():
     else:
         model_id = _model_id
 
-    print(f"[ppe_detection] Loading: {model_id} | device={device} | conf={conf} iou={iou}")
+    print(f"[ppe_detection] Loading: {model_id} | device={device} | conf={conf} iou={iou} imgsz={imgsz}")
 
     try:
         from ultralytics import YOLO
@@ -1007,7 +1013,7 @@ def load_ai_model():
         yolo_map: Dict[int, Any] = {}
         if valid_paths:
             try:
-                raw = model.predict(valid_paths, verbose=False)
+                raw = model.predict(valid_paths, verbose=False, imgsz=imgsz)
                 for i, res in zip(valid_idx, raw):
                     yolo_map[i] = res
             except Exception as e:

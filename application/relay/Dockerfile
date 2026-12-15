@@ -1,12 +1,18 @@
 FROM golang:1.24-bookworm AS builder
 WORKDIR /src
 
+# go-sqlite3 is a cgo driver: without CGO_ENABLED=1 the binary builds but every
+# database open fails at runtime with "requires cgo to work. This is a stub".
+ENV CGO_ENABLED=1
+
 COPY go.mod go.sum ./
 COPY --from=node_module . /node
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/relay ./cmd/relay
+# sqlite_fts5 enables the FTS5 module used by the knowledge-base index
+# (rag_kb.go). Without the tag the virtual table cannot be created.
+RUN go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/relay ./cmd/relay
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \

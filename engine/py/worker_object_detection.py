@@ -1529,11 +1529,14 @@ def _draw_bboxes_on_snapshot(frame_path: str, output_path: str, persons: List[Di
 
 
 def load_ai_model():
-    model_id = os.getenv("MODEL_ID", "yolov8m.pt")
+    # yolov8n at 640 is the CPU default: the nano model keeps person detection
+    # usable on a laptop with no GPU. Override with MODEL_ID / IMG_SIZE on a
+    # GPU box (yolov8m at 960 was the previous default).
+    model_id = os.getenv("MODEL_ID", "yolov8n.pt")
     conf_threshold = _env_float_any(["OBJECT_DET_CONF", "CONF_THRESHOLD"], 0.18)
     iou_threshold = _env_float_any(["OBJECT_DET_IOU", "IOU_THRESHOLD"], 0.55)
     max_det = _env_int_any(["OBJECT_DET_MAX_DET", "MAX_DETECTIONS"], 300)
-    imgsz = _env_int_any(["OBJECT_DET_IMG_SIZE", "IMG_SIZE"], 960)
+    imgsz = _env_int_any(["OBJECT_DET_IMG_SIZE", "IMG_SIZE"], 640)
     person_only = _env_bool("OBJECT_DET_PERSON_ONLY", True)
     half_precision = _env_bool("OBJECT_DET_HALF", True)
     augment_inference = _env_bool("OBJECT_DET_AUGMENT", False)

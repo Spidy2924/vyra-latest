@@ -15,7 +15,9 @@ dependencies = [
     "num2words>=0.5.14",
     "timm>=1.0.19",
     "accelerate>=1.10.1",
-    "transformers>=4.57.3",
+    # Capped below 5.x: the workers import the stable 4.x API surface
+    # (AutoProcessor, AutoModelForImageTextToText, SiglipModel, pipeline).
+    "transformers>=4.57.3,<5",
     "huggingface-hub>=0.20.0",
     "fastapi>=0.110.0",
     "pydantic>=2.6.0",
@@ -26,9 +28,9 @@ dependencies = [
     "pillow>=11.0.0",
     "websockets>=15.0.1",
     "opencv-python>=4.10.0",
-    # InsightFace uses ONNX Runtime; use GPU provider on Linux.
-    "onnxruntime-gpu>=1.20.0; sys_platform == 'linux'",
-    "onnxruntime>=1.20.0; sys_platform != 'linux'",
+    # InsightFace uses ONNX Runtime. The CPU build is the default; install
+    # onnxruntime-gpu yourself if you have a CUDA card.
+    "onnxruntime>=1.20.0",
     "cbor2>=5.7.1",
     "backoff>=2.2.1",
     "av>=13.2.0",
@@ -45,36 +47,37 @@ dependencies = [
     "tensorboard>=2.21.0",
 ]
 
-# PyTorch CUDA wheels index
-[[tool.uv.index]]
-name = "pytorch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
-explicit = true
-
-# Optional CPU index if needed
+# PyTorch CPU wheels index — the default for this project. Every worker on the
+# product path selects "cpu" when no CUDA device is present.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+# CUDA wheels index, unused by default. To use a GPU box, change the
+# [tool.uv.sources] markers below from "pytorch-cpu" to "pytorch-cu128" and run
+# `uv lock`.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
 [tool.uv.sources]
+# macOS wheels come from PyPI, which ships CPU-only builds there.
 torch = [
-    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cpu",    marker = "sys_platform == 'darwin'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'darwin'" },
 ]
-# Use local transformers clone for SAM3 support (not yet in released version)
-transformers = { path = "transformers", editable = true }
 torchvision = [
-    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cpu",    marker = "sys_platform == 'darwin'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'darwin'" },
 ]
 torchaudio = [
-    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cpu",    marker = "sys_platform == 'darwin'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'darwin'" },
 ]
 
-[tool.uv.extra-build-dependencies]
-flash-attn = [{ requirement = "torch", match-runtime = true }]
-
-[tool.uv.extra-build-variables]
-flash-attn = { FLASH_ATTENTION_SKIP_CUDA_BUILD = "FALSE" }
+[tool.uv]
+# The CUDA/CPU wheel indexes publish builds for many platforms. Constraining the
+# resolution to the platforms this project actually runs on stops uv picking a
+# local build tag that has no Linux wheel (torchvision 0.24.0+e437e35 does this).
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]

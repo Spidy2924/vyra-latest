@@ -47,6 +47,11 @@ type Config struct {
 	DevImpersonate string // "", "true", or specific email like "dev@local"
 	SignupEnabled  bool   // SIGNUP_ENABLED (default: false)
 
+	// First-run admin bootstrap. Used only when the users table is empty.
+	BootstrapAdminEmail    string // ADMIN_EMAIL (default: admin@vyra.local)
+	BootstrapAdminPassword string // ADMIN_PASSWORD (default: generate a random one)
+	BootstrapAdminName     string // ADMIN_NAME (default: Administrator)
+
 	// Snapshot retention
 	SnapshotRetentionDays int // Days to keep snapshots before auto-delete (default 7)
 
@@ -165,6 +170,14 @@ func LoadConfig() (*Config, error) {
 	// Public signups are disabled by default; explicitly enable with SIGNUP_ENABLED=true.
 	signupEnabled := parseBoolEnv(os.Getenv("SIGNUP_ENABLED"), false)
 
+	// First-run admin bootstrap (only used when no account exists yet).
+	bootstrapAdminEmail := strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))
+	bootstrapAdminPassword := os.Getenv("ADMIN_PASSWORD")
+	bootstrapAdminName := strings.TrimSpace(os.Getenv("ADMIN_NAME"))
+	if bootstrapAdminPassword != "" && len(strings.TrimSpace(bootstrapAdminPassword)) < 8 {
+		errors = append(errors, "ADMIN_PASSWORD must be at least 8 characters")
+	}
+
 	// Stop if any required variables are missing
 	if len(missingVars) > 0 {
 		return nil, fmt.Errorf("missing required environment variables: %v\nPlease set them in .env file or environment", missingVars)
@@ -247,6 +260,9 @@ func LoadConfig() (*Config, error) {
 		JWTSecret:                    jwtSecret,
 		DevImpersonate:               devImpersonate,
 		SignupEnabled:                signupEnabled,
+		BootstrapAdminEmail:          bootstrapAdminEmail,
+		BootstrapAdminPassword:       bootstrapAdminPassword,
+		BootstrapAdminName:           bootstrapAdminName,
 		SnapshotRetentionDays:        snapshotRetentionDays,
 		RootDir:                      rootDir,
 		EnginePort:                   enginePort,
@@ -271,6 +287,16 @@ func LoadConfig() (*Config, error) {
 	log.Printf("[Config]   CV_FRAME_BATCH_SIZE: %d", config.BatchSize)
 	log.Printf("[Config]   DASHBOARD_URL: %s", config.DashboardURL)
 	log.Printf("[Config]   SIGNUP_ENABLED: %v", config.SignupEnabled)
+	if config.BootstrapAdminEmail != "" || config.BootstrapAdminPassword != "" {
+		email := config.BootstrapAdminEmail
+		if email == "" {
+			email = "admin@vyra.local (default)"
+		}
+		log.Printf("[Config]   ADMIN_EMAIL: %s (used only when no account exists)", email)
+		if config.BootstrapAdminPassword == "" {
+			log.Printf("[Config]   ADMIN_PASSWORD: not set, a random password will be generated on first run")
+		}
+	}
 	log.Printf("[Config]   AUTO_REQUEST_REALTIME_STREAM: %v", config.AutoRequestRealtimeStream)
 	log.Printf("[Config]   WEBRTC_ICE_SERVERS: %d configured", len(config.WebRTCIceServers))
 	if config.FrontendDistDir != "" {

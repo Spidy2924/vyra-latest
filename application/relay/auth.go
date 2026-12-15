@@ -191,3 +191,53 @@ func (s *AuthStore) EnsureDevUser() (*User, error) {
 	// Create dev user
 	return s.Register("dev@local", randomPassword, "Dev User", "")
 }
+
+// CountUsers returns how many accounts exist.
+func (s *AuthStore) CountUsers() (int, error) {
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// BootstrapAdmin creates the first account on an empty install.
+//
+// Signups are disabled by default, so a fresh database with no account cannot
+// be logged into at all. If password is empty a random one is generated and
+// returned; created is false when the database already has a user (nothing is
+// written in that case).
+func (s *AuthStore) BootstrapAdmin(email, password, name string) (user *User, generatedPassword string, created bool, err error) {
+	count, err := s.CountUsers()
+	if err != nil {
+		return nil, "", false, err
+	}
+	if count > 0 {
+		return nil, "", false, nil
+	}
+
+	email = strings.TrimSpace(email)
+	if email == "" {
+		email = defaultBootstrapAdminEmail
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "Administrator"
+	}
+
+	password = strings.TrimSpace(password)
+	if password == "" {
+		password = generateRandomPassword()
+		generatedPassword = password
+	} else if len(password) < 8 {
+		return nil, "", false, errors.New("ADMIN_PASSWORD must be at least 8 characters")
+	}
+
+	user, err = s.Register(email, password, name, "")
+	if err != nil {
+		return nil, "", false, err
+	}
+	return user, generatedPassword, true, nil
+}
+
+const defaultBootstrapAdminEmail = "admin@vyra.local"

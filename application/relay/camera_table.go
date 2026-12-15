@@ -3,7 +3,11 @@ package relay
 import (
 	"database/sql"
 	"fmt"
+	"log"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,15 +37,47 @@ type CameraTable struct {
 }
 
 const (
-	defaultProcessingFPS = 15.0
-	defaultVLMFPS        = 5.0
+	// minProcessingFPS is the lowest detection rate the API accepts. A CPU-only
+	// box often needs 1-5 fps per camera, so the floor is deliberately low.
+	minProcessingFPS = 1.0
+	maxProcessingFPS = 60.0
+
+	defaultVLMFPS = 5.0
 )
+
+var (
+	defaultProcessingFPSOnce sync.Once
+	defaultProcessingFPSVal  = 15.0
+)
+
+// defaultProcessingFPS is the detection rate given to new cameras and the
+// fallback for unset camera rows. DEFAULT_PROCESSING_FPS overrides it so a
+// CPU-only install can start at 1-5 fps without touching every camera.
+//
+// It is resolved lazily because the relay loads its .env file in main(), after
+// package initialisation.
+func defaultProcessingFPS() float64 {
+	defaultProcessingFPSOnce.Do(func() {
+		raw := strings.TrimSpace(os.Getenv("DEFAULT_PROCESSING_FPS"))
+		if raw == "" {
+			return
+		}
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || parsed < minProcessingFPS || parsed > maxProcessingFPS {
+			log.Printf("[Camera] Ignoring invalid DEFAULT_PROCESSING_FPS=%q (must be %.0f-%.0f), using %.0f", raw, minProcessingFPS, maxProcessingFPS, defaultProcessingFPSVal)
+			return
+		}
+		defaultProcessingFPSVal = parsed
+	})
+	return defaultProcessingFPSVal
+}
 
 func normalizeCameraFPS(processingFPS, vlmFPS float64) (float64, float64, error) {
 	if processingFPS <= 0 {
-		processingFPS = defaultProcessingFPS
-	} else if processingFPS < defaultProcessingFPS {
-		return 0, 0, fmt.Errorf("processing_fps must be at least %.0f", defaultProcessingFPS)
+		processingFPS = defaultProcessingFPS()
+	}
+	if processingFPS < minProcessingFPS || processingFPS > maxProcessingFPS {
+		return 0, 0, fmt.Errorf("processing_fps must be between %.0f and %.0f", minProcessingFPS, maxProcessingFPS)
 	}
 	if vlmFPS <= 0 {
 		vlmFPS = defaultVLMFPS
@@ -72,7 +108,7 @@ func (t *CameraTable) CreateCameraWithNode(name, cameraType, addr string, port i
 
 	_, err := t.db.Exec(
 		"INSERT INTO cameras (id, name, type, addr, port, path, auth_username, auth_password, processing_fps, vlm_fps, user_id, managed_node_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, name, cameraType, addr, port, path, authUsername, authPassword, defaultProcessingFPS, defaultVLMFPS, userID, nodeIDVal, now,
+		id, name, cameraType, addr, port, path, authUsername, authPassword, defaultProcessingFPS(), defaultVLMFPS, userID, nodeIDVal, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert camera: %w", err)
@@ -94,7 +130,7 @@ func (t *CameraTable) CreateCameraWithNode(name, cameraType, addr string, port i
 		Addr:          addr,
 		Port:          port,
 		Path:          path,
-		ProcessingFPS: defaultProcessingFPS,
+		ProcessingFPS: defaultProcessingFPS(),
 		VLMFPS:        defaultVLMFPS,
 		AuthUsername:  authUsername,
 		AuthPassword:  authPassword,

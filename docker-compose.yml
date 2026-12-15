@@ -47,7 +47,10 @@ services:
     environment:
       APP_DIR: /var/lib/vyra/relay
       FRAME_INTERVAL_SECONDS: ${FRAME_INTERVAL_SECONDS:-0.2}
-      CV_FRAME_BATCH_SIZE: ${CV_FRAME_BATCH_SIZE:-10}
+      # Frames per dispatch. Small batches keep a CPU box responsive.
+      CV_FRAME_BATCH_SIZE: ${CV_FRAME_BATCH_SIZE:-4}
+      # Detection rate given to new cameras (1-60). Raise to 15 on a GPU box.
+      DEFAULT_PROCESSING_FPS: ${DEFAULT_PROCESSING_FPS:-5}
       RELAY_PORT: "9020"
       API_PORT: "8020"
       ENGINE_PORT: "5000"
@@ -57,6 +60,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-false}
       WORKER_SECRET: ${WORKER_SECRET:-change-me}
+      # First-run admin. Used only while the database has no account; if
+      # ADMIN_PASSWORD is empty a random password is generated and printed once.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-}
       LLM_WORKER_URL: ${LLM_WORKER_URL:-http://llm-worker:5003}
     volumes:
       - relay_data:/var/lib/vyra/relay
@@ -107,8 +115,8 @@ services:
       WORKER_ID: vyra/ppe_detection
       ENGINE_WORKER_TYPE: ppe_detection
       MIN_SUBMIT_INTERVAL_MS: "0"
-      MAX_IN_FLIGHT: "4"
-      MAX_QUEUE_SIZE: "64"
+      MAX_IN_FLIGHT: "1"
+      MAX_QUEUE_SIZE: "16"
       IN_FLIGHT_TIMEOUT_MS: "60000"
 
   adapter-objdet:
@@ -119,8 +127,8 @@ services:
       WORKER_ID: vyra/person_detection
       ENGINE_WORKER_TYPE: object_detection
       MIN_SUBMIT_INTERVAL_MS: "0"
-      MAX_IN_FLIGHT: "4"
-      MAX_QUEUE_SIZE: "64"
+      MAX_IN_FLIGHT: "1"
+      MAX_QUEUE_SIZE: "16"
       IN_FLIGHT_TIMEOUT_MS: "60000"
 
   adapter-vlm:
@@ -131,8 +139,8 @@ services:
       WORKER_ID: vyra/vlm
       ENGINE_WORKER_TYPE: vlm
       MIN_SUBMIT_INTERVAL_MS: "200"
-      MAX_IN_FLIGHT: "4"
-      MAX_QUEUE_SIZE: "48"
+      MAX_IN_FLIGHT: "1"
+      MAX_QUEUE_SIZE: "16"
       IN_FLIGHT_TIMEOUT_MS: "60000"
 
   adapter-face:
@@ -143,8 +151,8 @@ services:
       WORKER_ID: vyra/face_recognition
       ENGINE_WORKER_TYPE: face_recognition
       MIN_SUBMIT_INTERVAL_MS: "0"
-      MAX_IN_FLIGHT: "4"
-      MAX_QUEUE_SIZE: "32"
+      MAX_IN_FLIGHT: "1"
+      MAX_QUEUE_SIZE: "16"
       IN_FLIGHT_TIMEOUT_MS: "15000"
 
   worker-ppe:
@@ -154,8 +162,9 @@ services:
     environment:
       <<: *worker-common-env
       WORKER_TYPE: ppe_detection
-      MAX_LATENCY_MS: "100"
-      MAX_BATCH_SIZE: "64"
+      MAX_LATENCY_MS: "500"
+      MAX_BATCH_SIZE: "4"
+      PPE_IMG_SIZE: ${PPE_IMG_SIZE:-640}
       PPE_ENABLE_VLM: "0"
       PPE_ENABLE_FACE_RECOGNITION: "0"
 
@@ -166,8 +175,11 @@ services:
     environment:
       <<: *worker-common-env
       WORKER_TYPE: object_detection
-      MAX_LATENCY_MS: "300"
-      MAX_BATCH_SIZE: "64"
+      MAX_LATENCY_MS: "500"
+      MAX_BATCH_SIZE: "4"
+      # yolov8n at 640 is the CPU default; use yolov8m and 960 on a GPU box.
+      MODEL_ID: ${MODEL_ID:-yolov8n.pt}
+      OBJECT_DET_IMG_SIZE: ${OBJECT_DET_IMG_SIZE:-640}
       OBJECT_DET_ENABLE_VLM: "0"
       OBJECT_DET_ENABLE_FACE_RECOGNITION: "0"
 
@@ -179,7 +191,7 @@ services:
       <<: *worker-common-env
       WORKER_TYPE: vlm
       MAX_LATENCY_MS: "5000"
-      MAX_BATCH_SIZE: "32"
+      MAX_BATCH_SIZE: "1"
 
   worker-face:
     <<: *worker-common
@@ -189,7 +201,7 @@ services:
       <<: *worker-common-env
       WORKER_TYPE: face_recognition
       MAX_LATENCY_MS: "300"
-      MAX_BATCH_SIZE: "32"
+      MAX_BATCH_SIZE: "4"
 
   worker-fast-embedding:
     <<: *worker-common
@@ -199,7 +211,7 @@ services:
       <<: *worker-common-env
       WORKER_TYPE: fast_embedding
       MAX_LATENCY_MS: "250"
-      MAX_BATCH_SIZE: "32"
+      MAX_BATCH_SIZE: "8"
       RAG_TEXT_EMBEDDING_MODEL: ${RAG_TEXT_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
 
   worker-rag-reranker:
@@ -210,7 +222,7 @@ services:
       <<: *worker-common-env
       WORKER_TYPE: rag_reranker
       MAX_LATENCY_MS: "250"
-      MAX_BATCH_SIZE: "8"
+      MAX_BATCH_SIZE: "4"
       RAG_RERANKER_MODEL: ${RAG_RERANKER_MODEL:-cross-encoder/ms-marco-MiniLM-L-6-v2}
 
   llm-worker:

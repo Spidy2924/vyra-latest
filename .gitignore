@@ -91,7 +91,6 @@ commands.txt
 
 # Nested Git metadata from vendored/editable dependencies
 **/.git/
-engine/py/transformers/.github/
 
 # OS files
 .DS_Store

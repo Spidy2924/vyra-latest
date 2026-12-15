@@ -272,7 +272,7 @@ const AboutSection: Component = () => (
         <div class="space-y-0.5">
           <div class="text-neu-500 text-xs">Tracking</div>
           <div class="text-neu-200 text-sm">ByteTrack</div>
-          <div class="text-neu-500 text-xs">Persistent person IDs · 15 FPS baseline</div>
+          <div class="text-neu-500 text-xs">Persistent person IDs · 15 FPS on GPU, 1 – 5 FPS on CPU</div>
         </div>
         <div class="space-y-0.5">
           <div class="text-neu-500 text-xs">Object Detection</div>
@@ -334,11 +334,11 @@ const FrameRateSettings: Component = () => {
         </div>
         <div class="flex items-center gap-3">
           <div class="flex-1 max-w-xs">
-            <label class="text-[11px] text-neu-500 mb-1 block">Detection FPS (recommended 15 – 20)</label>
+            <label class="text-[11px] text-neu-500 mb-1 block">Detection FPS (1 – 60; 1 – 5 without a GPU)</label>
             <input
               type="number"
-              min="15"
-              max="30"
+              min="1"
+              max="60"
               step="1"
               value={globalFps()}
               onInput={(e) => setGlobalFpsLocal(Number(e.currentTarget.value))}
@@ -362,7 +362,7 @@ const FrameRateSettings: Component = () => {
 
       {/* Per-camera FPS controls */}
       <div class="space-y-2">
-        <p class="text-sm text-neu-400">Per-camera overrides. Each camera&apos;s <span class="font-mono">processing_fps</span> now drives extraction directly. Use 15 FPS as the baseline for PPE and Person detection unless a camera genuinely needs more.</p>
+        <p class="text-sm text-neu-400">Per-camera overrides. Each camera&apos;s <span class="font-mono">processing_fps</span> drives extraction directly. On a GPU box 15 FPS is the baseline for PPE and Person detection; on CPU 1 – 5 FPS per camera is realistic.</p>
         <For each={cameras()}>
           {(cam) => {
             let procRef: HTMLInputElement | undefined;
@@ -375,7 +375,7 @@ const FrameRateSettings: Component = () => {
                 </div>
                 <div>
                   <label class="text-[11px] text-neu-500">Detection FPS</label>
-                  <input ref={procRef} type="number" min="15" max="30" step="1" value={cam.processing_fps ?? 15}
+                  <input ref={procRef} type="number" min="1" max="60" step="1" value={cam.processing_fps ?? 15}
                     class="input w-full text-sm" />
                 </div>
                 <div>

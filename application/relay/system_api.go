@@ -601,17 +601,17 @@ func handleFrameInterval(w http.ResponseWriter, r *http.Request, relay *Relay) {
 			if cameras, err := relay.cameraTable.GetAllCameras(); err == nil && len(cameras) > 0 {
 				base := cameras[0].ProcessingFPS
 				if base <= 0 {
-					base = defaultProcessingFPS
+					base = defaultProcessingFPS()
 				}
 				fps = base
 				for _, cam := range cameras[1:] {
 					cur := cam.ProcessingFPS
 					if cur <= 0 {
-						cur = defaultProcessingFPS
+						cur = defaultProcessingFPS()
 					}
 					if cur < base-0.001 || cur > base+0.001 {
 						mixed = true
-						fps = defaultProcessingFPS
+						fps = defaultProcessingFPS()
 						break
 					}
 				}
@@ -636,8 +636,8 @@ func handleFrameInterval(w http.ResponseWriter, r *http.Request, relay *Relay) {
 			http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.FPS < defaultProcessingFPS || req.FPS > 60 {
-			http.Error(w, fmt.Sprintf("fps must be between %.0f and 60", defaultProcessingFPS), http.StatusBadRequest)
+		if req.FPS < minProcessingFPS || req.FPS > maxProcessingFPS {
+			http.Error(w, fmt.Sprintf("fps must be between %.0f and %.0f", minProcessingFPS, maxProcessingFPS), http.StatusBadRequest)
 			return
 		}
 		if relay.cameraTable == nil {
@@ -657,7 +657,7 @@ func handleFrameInterval(w http.ResponseWriter, r *http.Request, relay *Relay) {
 		for _, cam := range cameras {
 			prevFPS := cam.ProcessingFPS
 			if prevFPS <= 0 {
-				prevFPS = defaultProcessingFPS
+				prevFPS = defaultProcessingFPS()
 			}
 			updatedCam, err := relay.cameraTable.UpdateCameraFPS(cam.ID, req.FPS, cam.VLMFPS)
 			if err != nil {
