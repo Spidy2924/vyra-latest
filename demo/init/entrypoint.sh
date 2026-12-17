@@ -66,12 +66,24 @@ api() {
   rm -f "$_body"
 }
 
+# jq, but a shape mismatch names itself: the payload it could not read is
+# printed before exiting, instead of only jq's own one-line complaint.
+jqo() {
+  _payload="$(cat)"
+  if _out="$(printf '%s' "$_payload" | jq "$@")"; then
+    printf '%s' "$_out"
+  else
+    echo "[demo] jq $* failed on this payload: $(printf '%s' "$_payload" | head -c 400)" >&2
+    exit 1
+  fi
+}
+
 # ── 4. camera (reuse if it already exists) ───────────────────────────────────
-CAMERA_ID=$(api "$RELAY/cameras" | jq -r --arg n "$CAM_NAME" '.[] | select(.name==$n) | .id' | head -n1)
+CAMERA_ID=$(api "$RELAY/cameras" | jqo -r --arg n "$CAM_NAME" '.[] | select(.name==$n) | .id' | head -n1)
 if [ -z "$CAMERA_ID" ]; then
   BODY=$(jq -nc --arg n "$CAM_NAME" --arg a "$RTSP_ADDR" --argjson p "$RTSP_PORT" --arg path "$RTSP_PATH" --argjson f "$FPS" \
     '{name:$n,type:"rtsp",addr:$a,port:$p,path:$path,processing_fps:$f,vlm_fps:1}')
-  CAMERA_ID=$(api -X POST "$RELAY/cameras" -H 'Content-Type: application/json' -d "$BODY" | jq -r '.camera.id // empty')
+  CAMERA_ID=$(api -X POST "$RELAY/cameras" -H 'Content-Type: application/json' -d "$BODY" | jqo -r '.camera.id // empty')
   [ -n "$CAMERA_ID" ] || die "could not create the camera"
   say "created camera '$CAM_NAME' ($CAMERA_ID) at rtsp://$RTSP_ADDR:$RTSP_PORT$RTSP_PATH, ${FPS} fps"
 else
@@ -95,11 +107,11 @@ api -X PATCH "$RELAY/cameras/$CAMERA_ID" -H 'Content-Type: application/json' \
 say "camera bound to the node"
 
 # ── 7. PPE agent on this camera (reuse if present) ───────────────────────────
-AGENT_ID=$(api "$RELAY/agents" | jq -r --arg c "$CAMERA_ID" \
+AGENT_ID=$(api "$RELAY/agents" | jqo -r --arg c "$CAMERA_ID" \
   '.[] | select(.worker_id=="vyra/ppe_detection") | select(.service_ids | index($c)) | .id' | head -n1)
 if [ -z "$AGENT_ID" ]; then
   BODY=$(jq -nc --arg c "$CAMERA_ID" '{name:"PPE Detection",instruction:"Detect PPE violations in real time. Save violation snapshots and generate a concise risk brief and AI analysis summary.",worker_id:"vyra/ppe_detection",service_ids:[$c]}')
-  AGENT_ID=$(api -X POST "$RELAY/agents" -H 'Content-Type: application/json' -d "$BODY" | jq -r '.id // .agent.id // empty')
+  AGENT_ID=$(api -X POST "$RELAY/agents" -H 'Content-Type: application/json' -d "$BODY" | jqo -r '.id // .agent.id // empty')
   [ -n "$AGENT_ID" ] || die "could not create the PPE agent"
   say "created PPE agent ($AGENT_ID) on this camera"
 else
@@ -111,7 +123,7 @@ say "waiting up to ${EVENT_TIMEOUT}s for the first detection (worker downloads i
 i=0
 COUNT=0
 while [ "$COUNT" -eq 0 ]; do
-  COUNT=$(api "$RELAY/events/count" | jq -r '.total // 0')
+  COUNT=$(api "$RELAY/events/count" | jqo -r '.total // 0')
   [ "$COUNT" -gt 0 ] && break
   i=$((i + 2))
   if [ "$i" -ge "$EVENT_TIMEOUT" ]; then
@@ -126,12 +138,14 @@ done
 say "detections are landing: $COUNT event(s) in history"
 
 # ── 9. Timeline entry from those events ──────────────────────────────────────
-PROCESSED=$(api -X POST "$RELAY/timeline/backfill" | jq -r '.processed // 0')
-MOMENTS=$(api "$RELAY/timeline/moments?limit=5" | jq 'length')
+PROCESSED=$(api -X POST "$RELAY/timeline/backfill" | jqo -r '.processed // 0')
+MOMENTS=$(api "$RELAY/timeline/moments?limit=5" | jqo 'length')
 say "timeline backfill processed $PROCESSED event(s); moments now: $MOMENTS"
 
 # ── 10. snapshot on disk ─────────────────────────────────────────────────────
-LATEST=$(api "$RELAY/events?limit=1" | jq -r '.events[0].metadata.snapshot_path // empty')
+# /events answers with a bare array (the dashboard reads it the same way), not
+# an object with an "events" key.
+LATEST=$(api "$RELAY/events?limit=1" | jqo -r '.[0].metadata.snapshot_path // empty')
 if [ -n "$LATEST" ]; then
   CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "$AUTH" "$RELAY/storage/snapshots/$LATEST")
   say "latest snapshot: $LATEST (HTTP $CODE from /storage/snapshots/)"
