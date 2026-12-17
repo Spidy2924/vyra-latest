@@ -101,15 +101,23 @@ echo "[demo] node id: $NODE_ID"
 
 # ── wire it up and prove it works ───────────────────────────────────────────
 echo "[demo] running the init container (camera, agent, first detections)"
-if ! "${COMPOSE[@]}" run --rm --no-deps demo-init; then
-  # The init container's own output says what it was waiting for; the stage logs
-  # say why. Dump them here so a failed demo answers its own question.
-  echo "[demo] init failed; last lines from each stage:" >&2
+# No --rm: the container's own log is the only record of what it asserted, and
+# removing it is what left earlier failures with nothing to read. `down -v`
+# still removes it at teardown. The output is also kept in demo/state/init.log.
+mkdir -p demo/state
+if ! "${COMPOSE[@]}" run --no-deps demo-init 2>&1 | tee demo/state/init.log; then
+  status=${PIPESTATUS[0]}
+  echo "[demo] init failed (exit $status); its last lines, and the stages:" >&2
+  # Annotations, so a red run explains itself without anyone fetching the log.
+  tail -n 8 demo/state/init.log | while IFS= read -r line; do
+    [ -n "$line" ] && printf '::error::demo-init: %s\n' "$(printf '%s' "$line" | tr '\r' ' ' | sed 's/%/%25/g')"
+  done
   # --profile '*' because every platform service lives in a profile, and compose
   # answers "no such service" for one that is not enabled.
   for svc in relay engine adapter-ppe "$WORKER_SERVICE" demo-node demo-init; do
     echo "--- $svc ---" >&2
-    docker compose --profile '*' -f docker-compose.yml -f docker-compose.demo.yml       logs --no-color --tail=25 "$svc" >&2 || true
+    docker compose --profile '*' -f docker-compose.yml -f docker-compose.demo.yml \
+      logs --no-color --tail=25 "$svc" >&2 || true
   done
   exit 1
 fi

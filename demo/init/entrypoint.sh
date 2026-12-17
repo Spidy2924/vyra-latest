@@ -47,7 +47,24 @@ TOKEN=$(echo "$LOGIN" | jq -r '.token // empty')
 AUTH="Authorization: Bearer $TOKEN"
 say "logged in as $ADMIN_EMAIL"
 
-api() { curl -fsS -H "$AUTH" "$@"; }
+# Every API call goes through here. Under `set -e` a failing curl used to end
+# the script with no message at all, which is why a failed demo said nothing
+# about which request broke. Now the URL, the HTTP status and the body are
+# printed before it exits.
+api() {
+  _body="$(mktemp)"
+  if ! _code="$(curl -sS -o "$_body" -w '%{http_code}' -H "$AUTH" "$@")"; then
+    rm -f "$_body"
+    die "request failed, no response: $*"
+  fi
+  if [ "$_code" -ge 400 ]; then
+    _err="$(head -c 300 "$_body")"
+    rm -f "$_body"
+    die "HTTP $_code from $*: $_err"
+  fi
+  cat "$_body"
+  rm -f "$_body"
+}
 
 # ── 4. camera (reuse if it already exists) ───────────────────────────────────
 CAMERA_ID=$(api "$RELAY/cameras" | jq -r --arg n "$CAM_NAME" '.[] | select(.name==$n) | .id' | head -n1)
