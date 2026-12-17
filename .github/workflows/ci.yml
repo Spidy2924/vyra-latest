@@ -59,11 +59,28 @@ jobs:
         working-directory: application/relay
         env:
           CGO_ENABLED: "1"
+          # Pinned so the pre-extraction check below looks in a known place.
+          TURSO_GO_CACHE_DIR: ${{ runner.temp }}/turso-go-cache
         # One pre-existing test (TestStopKillsManagedProcessGroupChildren and its
         # sibling) depends on process-group semantics that differ in containers.
         # They are skipped here by name so a real regression is not buried under a
         # known environment difference; everything else must pass.
         run: |
+          # turso-go extracts an 11 MB shared library on first import into one
+          # cache path per user, and its "already extracted" check is only
+          # `size > 0`. Package test binaries run in parallel by default, so two
+          # of them can race: one truncates and rewrites the file while another
+          # has already mmapped it, and touching a page past the new end raises
+          # SIGBUS. Reproduced here: 7 of 8 concurrent processes died that way on
+          # a cold cache, and 24 of 24 were clean once one serial run had finished
+          # extracting. So extract once, serially, before anything runs in
+          # parallel; every process after that reuses the finished file.
+          go test -tags sqlite_fts5 -count=1 -run '^$' -p 1 ./...
+          # Fail loudly if that did not happen, instead of letting the race come
+          # back quietly the next time the cache layout changes.
+          lib=$(find "$TURSO_GO_CACHE_DIR" -name 'libturso_go.so' -size +1M | head -1)
+          test -n "$lib" || { echo "::error::turso-go did not extract its shared library, so the parallel run below would race again"; exit 1; }
+          file "$lib" | grep -q ELF || { echo "::error::$lib is not an ELF shared object"; exit 1; }
           go test -tags sqlite_fts5 -count=1 \
             -skip 'TestStopAllManagedStopsProcessesAndClearsDesiredState|TestStopKillsManagedProcessGroupChildren' \
             ./...
