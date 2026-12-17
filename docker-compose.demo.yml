@@ -10,13 +10,24 @@ name: vyra
 #   ./demo/run-demo.sh --mock     # no model, fake detections (plumbing check)
 #
 # The services below are started by name, so Compose profiles do not apply.
+# This file is a valid project on its own (it declares the platform services it
+# depends on), and it is normally used as an overlay on docker-compose.yml.
 
 services:
+  # The platform services this demo talks to are declared here, not defined: the
+  # real relay and engine come from docker-compose.yml, which is always applied
+  # underneath this file. Declaring them (with the same profile the platform
+  # uses) is what lets `docker compose -f docker-compose.demo.yml config` be a
+  # valid project on its own, and it keeps the dependencies below resolvable.
+  #
+  # An env key the base file also sets cannot be overridden from an overlay here
+  # (the base value wins), so the CPU-friendly DEFAULT_PROCESSING_FPS belongs in
+  # demo/run-demo.sh or .env, not in this file.
   relay:
-    environment:
-      # One frame every 500ms per camera is realistic on CPU.
-      DEFAULT_PROCESSING_FPS: ${DEFAULT_PROCESSING_FPS:-2}
-      CV_FRAME_BATCH_SIZE: ${CV_FRAME_BATCH_SIZE:-4}
+    profiles: ["core"]
+
+  engine:
+    profiles: ["core"]
 
   # ── the fake camera ────────────────────────────────────────────────────────
   demo-rtsp:
@@ -40,7 +51,10 @@ services:
     restart: unless-stopped
     depends_on:
       relay:
+        # Optional: present whenever the platform is (the normal case), absent
+        # when this file is validated or run on its own.
         condition: service_healthy
+        required: false
     volumes:
       - ./demo/state:/state:ro
     environment:
@@ -60,6 +74,7 @@ services:
     depends_on:
       relay:
         condition: service_healthy
+        required: false
     volumes:
       - ./demo/state:/state
     environment:
@@ -88,8 +103,10 @@ services:
     depends_on:
       relay:
         condition: service_healthy
+        required: false
       engine:
         condition: service_healthy
+        required: false
     volumes:
       - ./demo/mock_worker.py:/opt/mock/mock_worker.py:ro
     command: ["uv", "run", "--no-sync", "python", "/opt/mock/mock_worker.py"]

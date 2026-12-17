@@ -99,8 +99,21 @@ jobs:
           sed -i "s|^WORKER_SECRET=.*|WORKER_SECRET=$(openssl rand -hex 32)|" .env
           sed -i "s|^CREDENTIAL_KEY=.*|CREDENTIAL_KEY=$(openssl rand -base64 32 | tr -d '\n')|" .env
           sed -i "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=vyra-demo-password|" .env
+          # The base project on its own.
           docker compose --env-file .env config >/dev/null
-          docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml config >/dev/null
+          # Every overlay, in the form it is actually used: on top of the base,
+          # with all profiles enabled so a service that only exists inside a
+          # profile (relay, engine) is present for the services depending on it.
+          # Discovered by glob, so a new overlay cannot be skipped.
+          shopt -s nullglob
+          for overlay in docker-compose.*.yml compose.*.yml; do
+            [ "$overlay" = "docker-compose.yml" ] && continue
+            echo "validating base + $overlay"
+            docker compose --env-file .env --profile '*' -f docker-compose.yml -f "$overlay" config >/dev/null
+          done
+          # The demo file also stands alone: its services are real containers and
+          # it declares the platform services it talks to.
+          docker compose --env-file .env -f docker-compose.demo.yml config >/dev/null
 
       - name: Build every image
         run: |
