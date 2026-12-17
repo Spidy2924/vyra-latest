@@ -105,9 +105,11 @@ if ! "${COMPOSE[@]}" run --rm --no-deps demo-init; then
   # The init container's own output says what it was waiting for; the stage logs
   # say why. Dump them here so a failed demo answers its own question.
   echo "[demo] init failed; last lines from each stage:" >&2
+  # --profile '*' because every platform service lives in a profile, and compose
+  # answers "no such service" for one that is not enabled.
   for svc in relay engine adapter-ppe "$WORKER_SERVICE" demo-node demo-init; do
     echo "--- $svc ---" >&2
-    "${COMPOSE[@]}" logs --no-color --tail=25 "$svc" >&2 || true
+    docker compose --profile '*' -f docker-compose.yml -f docker-compose.demo.yml       logs --no-color --tail=25 "$svc" >&2 || true
   done
   exit 1
 fi

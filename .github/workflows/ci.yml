@@ -176,7 +176,9 @@ jobs:
           # fetching the log: error annotations are readable on a public repo
           # without a token. One annotation per stage, lines joined and cut to
           # fit the 1 KB per-annotation limit.
-          dclog() { docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs --no-color "$@"; }
+          # --profile '*': every platform service lives in a profile, and compose
+          # answers "no such service" for one that is not enabled.
+          dclog() { docker compose --env-file .env --profile '*' -f docker-compose.yml -f docker-compose.demo.yml logs --no-color "$@"; }
           annotate() {
             label="$1"; text="$2"
             [ -n "$text" ] || return 0

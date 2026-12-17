@@ -13,6 +13,11 @@ name: vyra
 # This file is a valid project on its own (it declares the platform services it
 # depends on), and it is normally used as an overlay on docker-compose.yml.
 
+# Declared here as well so this file is a valid project on its own; the base
+# file declares the same volume, and compose merges the two definitions.
+volumes:
+  worker_snapshots:
+
 services:
   # The platform services this demo talks to are declared here, not defined: the
   # real relay and engine come from docker-compose.yml, which is always applied
@@ -28,16 +33,6 @@ services:
 
   engine:
     profiles: ["core"]
-
-  # The mock worker hands the adapter a snapshot path, so both containers need
-  # to see the same directory: a path inside the worker's own container is not
-  # readable from the adapter, and the upload then never happens.
-  adapter-ppe:
-    # Same profile as the adapter it extends, so this file is still a valid
-    # project on its own (an inactive service is not validated).
-    profiles: ["cv"]
-    volumes:
-      - ./demo/state/snapshots:/snapshots:ro
 
   # ── the fake camera ────────────────────────────────────────────────────────
   demo-rtsp:
@@ -119,9 +114,9 @@ services:
         required: false
     volumes:
       - ./demo/mock_worker.py:/opt/mock/mock_worker.py:ro
-      # Shared with adapter-ppe above, so the snapshot it writes is the file the
-      # adapter uploads. Without this the demo never exercises the upload leg.
-      - ./demo/state/snapshots:/snapshots
+      # The same volume the adapters mount read-only: the mock writes its
+      # snapshot here and the adapter uploads it from the same path.
+      - worker_snapshots:/var/lib/vyra/snapshots
     command: ["uv", "run", "--no-sync", "python", "/opt/mock/mock_worker.py"]
     environment:
       BACKEND_WS_URL: ws://engine:5000/ws
@@ -129,7 +124,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?run ./demo/run-demo.sh, or set JWT_SECRET (openssl rand -hex 32)}
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:-}
       WORKER_TYPE: ppe_detection
-      SNAPSHOT_DIR: /snapshots
+      SNAPSHOT_DIR: /var/lib/vyra/snapshots
       MAX_LATENCY_MS: "500"
       MAX_BATCH_SIZE: "4"
       PYTHONUNBUFFERED: "1"
