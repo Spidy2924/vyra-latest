@@ -163,8 +163,16 @@ jobs:
 
       - name: Assert the demo produced a detection
         run: |
-          docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs demo-init | tail -40
-          docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs demo-init | grep -qi 'detections are landing'
+          # run-demo.sh tees the init container's output to demo/state/init.log.
+          # That file, not the container, is the record that outlives the demo:
+          # the init container is gone by the time this step runs.
+          test -s demo/state/init.log || { echo "::error::demo/state/init.log is missing or empty, so the demo never ran"; exit 1; }
+          tail -40 demo/state/init.log
+          grep -qi 'detections are landing' demo/state/init.log || {
+            echo "::error::demo/state/init.log has no 'detections are landing' line"
+            grep -iE 'no events|ERROR|jq ' demo/state/init.log | tail -5 || true
+            exit 1
+          }
 
       # Runs before the teardown: `down -v` removes the containers whose logs
       # explain the failure, and every platform service lives in a profile, so a
