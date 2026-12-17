@@ -16,6 +16,7 @@ name: vyra
 # Declared here as well so this file is a valid project on its own; the base
 # file declares the same volume, and compose merges the two definitions.
 volumes:
+  engine_frames:
   worker_snapshots:
 
 services:
@@ -114,6 +115,11 @@ services:
         required: false
     volumes:
       - ./demo/mock_worker.py:/opt/mock/mock_worker.py:ro
+      # This service is defined here rather than by x-worker-common, so it does
+      # not inherit that anchor's volumes: both have to be listed. Without the
+      # frames mount the mock cannot open the file the engine hands it, and it
+      # answers "no frame at ..." in about 0 ms.
+      - engine_frames:/var/lib/vyra/engine:ro
       # The same volume the adapters mount read-only: the mock writes its
       # snapshot here and the adapter uploads it from the same path.
       - worker_snapshots:/var/lib/vyra/snapshots

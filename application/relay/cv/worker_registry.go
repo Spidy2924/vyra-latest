@@ -331,8 +331,14 @@ func (r *CVWorkerRegistry) logSkippedEvent(workerID, agentID string, hasData, me
 	}
 	kind, _ := metadata["event_kind"].(string)
 	agentType, _ := metadata["agent_type"].(string)
-	log.Printf("[CVWorkerRegistry] Event from worker %s not stored: %s (agent_id=%q agent_type=%q event_kind=%q has_snapshot=%v)",
-		workerID, reason, agentID, agentType, kind, metadata["snapshot_path"] != nil)
+	// The worker's own error text, when it sent one, is the difference between
+	// "nothing happened" and "the worker could not read its input".
+	workerError, _ := metadata["error"].(string)
+	if len(workerError) > 160 {
+		workerError = workerError[:160]
+	}
+	log.Printf("[CVWorkerRegistry] Event from worker %s not stored: %s (agent_id=%q agent_type=%q event_kind=%q has_snapshot=%v worker_error=%q)",
+		workerID, reason, agentID, agentType, kind, metadata["snapshot_path"] != nil, workerError)
 }
 
 // shouldPersistEvent returns true only for events worth writing to the database.

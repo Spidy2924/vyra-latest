@@ -83,7 +83,7 @@ def _fake_frame(item_id, filepath):
             "is_violation": True,
         },
     ]
-    return {
+    result = {
         "id": item_id,
         "image_width": width,
         "image_height": height,
@@ -98,6 +98,8 @@ def _fake_frame(item_id, filepath):
         "agent_type": "ppe",
         "is_violation": True,
     }
+    print(f"[mock] frame {item_id}: {len(result['detections'])} detection(s), snapshot={bool(result['snapshot_path'])}")
+    return result
 
 
 def handle_batch(batch):
@@ -112,6 +114,11 @@ def handle_batch(batch):
             if isinstance(filepath, dict):
                 filepath = None
             if not filepath or not os.path.exists(filepath):
+                # Say it out loud. This branch is invisible otherwise: the error
+                # only travels inside the reply, and the reply's detections are
+                # empty, so the relay sees a pointless event and the worker log
+                # shows a suspiciously instant reply.
+                print(f"[mock] no frame at {filepath!r} ({type(filepath).__name__}); replying with no detections")
                 frames.append({"id": item_id, "detections": [], "error": f"no frame at {filepath}"})
                 continue
             frames.append(_fake_frame(item_id, filepath))

@@ -87,6 +87,10 @@ async function handle_register(props: {
     }
 }
 
+// Number of frame paths already logged at info level; after the first few, only
+// a missing path is worth a line.
+let dispatchedFrameLogs = 0;
+
 async function handle__workerMessage(props: {
     decoded: WorkerToEngine,
     job_map: JobMap,
@@ -143,6 +147,9 @@ async function handle__serverMessage(props: {
 
     try {
         if (decoded.type === "worker_request") {
+            // Counted across requests so the frame-path line is logged for the
+            // first few dispatches and then only when a path is missing.
+
             type RefState = {
                 num_ref: number,
                 uri: string,
@@ -296,6 +303,17 @@ async function handle__serverMessage(props: {
                 return refState
             }
 
+            // Helper to collect the frame paths the worker is about to be given.
+            const collectFramePaths = (obj: any, out: string[] = []): string[] => {
+                if (!obj || typeof obj !== 'object') return out;
+                if (Array.isArray(obj)) { for (const item of obj) collectFramePaths(item, out); return out; }
+                for (const [key, value] of Object.entries(obj)) {
+                    if (key === 'filepath' && typeof value === 'string') out.push(value);
+                    else collectFramePaths(value, out);
+                }
+                return out;
+            };
+
             // Helper to resolve ResourceRef objects in job.input
             const resolveResourceRefs = (obj: any): any => {
                 if (obj === null || obj === undefined) return obj;
@@ -326,6 +344,19 @@ async function handle__serverMessage(props: {
             for (const job of decoded.jobs) {
                 // Resolve ResourceRefs in job.input to actual file paths/content
                 const resolvedInput = resolveResourceRefs(job.input);
+
+                // A worker in another container only sees these files if the
+                // directory is mounted there too. Say which path we are handing
+                // over, and whether it exists on this side, for the first few
+                // jobs and whenever one is missing: that is the one line needed
+                // to compare against the worker's own "no frame at" message.
+                for (const framePath of collectFramePaths(resolvedInput)) {
+                    const exists = fs.existsSync(framePath);
+                    if (!exists || dispatchedFrameLogs < 3) {
+                        logger.info(`worker job ${job.job_id}: frame ${framePath} exists=${exists}`);
+                    }
+                    if (exists) dispatchedFrameLogs++;
+                }
 
                 // Pass resolved input to worker, preserving job_id for tracking
                 const job_data = {
