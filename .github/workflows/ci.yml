@@ -119,10 +119,13 @@ jobs:
         run: |
           docker compose --env-file .env --profile core --profile cv --profile llm build
 
-      - name: Start the core and cv stack
+      - name: Start the core stack
         run: |
-          docker compose --env-file .env --profile core --profile cv up -d --wait --wait-timeout 300
-          docker compose --env-file .env ps
+          # Only the platform. The cv adapters exist to run real models, and this
+          # job's job is to prove the platform comes up; the demo below starts the
+          # one adapter it needs.
+          docker compose --env-file .env --profile core up -d --wait --wait-timeout 300
+          docker compose --env-file .env --profile core ps
 
       - name: Prove the relay answers and the engine is up
         run: |
@@ -130,10 +133,10 @@ jobs:
           curl -fsS http://127.0.0.1:5000/version >/dev/null
           # The engine exits on start if WORKER_SECRET is missing, so a running
           # engine container is the check that the compose matrix is complete.
-          test "$(docker compose --env-file .env ps --status running --services | grep -c '^engine$')" = "1"
+          test "$(docker compose --env-file .env --profile core ps --status running --services | grep -c '^engine$')" = "1"
 
       - name: Stop the platform stack before the demo
-        run: docker compose --env-file .env --profile core --profile cv down -v
+        run: docker compose --env-file .env --profile core down -v
 
       # ── the demo, end to end ────────────────────────────────────────────────
       - name: Run the demo with the mock worker
@@ -146,13 +149,25 @@ jobs:
           docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs demo-init | tail -40
           docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs demo-init | grep -qi 'detections are landing'
 
-      - name: Tear the demo down
-        if: always()
-        run: docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml down -v || true
-
+      # Runs before the teardown: `down -v` removes the containers whose logs
+      # explain the failure, and every platform service lives in a profile, so a
+      # plain `docker compose logs` with no profile selected prints nothing.
       - name: Dump logs on failure
         if: failure()
         run: |
-          docker compose --env-file .env logs --no-color --tail 200 || true
-          docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs --no-color --tail 200 || true
-          docker ps -a || true
+          echo "::group::container status"
+          docker compose --env-file .env --profile '*' ps -a || true
+          docker compose --env-file .env --profile '*' -f docker-compose.yml -f docker-compose.demo.yml ps -a || true
+          echo "::endgroup::"
+          for files in "-f docker-compose.yml" "-f docker-compose.yml -f docker-compose.demo.yml"; do
+            echo "::group::logs ${files}"
+            docker compose --env-file .env --profile '*' ${files} logs --no-color --tail 300 || true
+            echo "::endgroup::"
+          done
+          echo "::group::health and restart counts"
+          docker ps -a --format '{{.Names}}	{{.Status}}' || true
+          echo "::endgroup::"
+
+      - name: Tear the demo down
+        if: always()
+        run: docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml down -v || true

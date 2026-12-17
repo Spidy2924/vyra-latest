@@ -4,6 +4,16 @@ x-adapter-common: &adapter-common
   image: vyra/engine:local
   command: ["bun", "run", "adapter"]
   restart: "no"
+  # vyra/engine:local carries a HEALTHCHECK that probes the engine's HTTP port
+  # (127.0.0.1:5000/version). The adapter is a WebSocket client only: it serves
+  # no port, so that inherited probe fails on every retry and marks a working
+  # adapter unhealthy. Anything that health-gates on adapters (compose --wait,
+  # Swarm, ECS, a depends_on condition) then blocks or fails for no reason.
+  # There is nothing honest to probe: liveness is the process itself, and the
+  # container exits when it dies. If a real probe is wanted later, give the
+  # adapter a status endpoint and check that instead of re-enabling this.
+  healthcheck:
+    disable: true
   depends_on:
     relay:
       condition: service_healthy
