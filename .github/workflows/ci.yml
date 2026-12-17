@@ -172,6 +172,21 @@ jobs:
       - name: Dump logs on failure
         if: failure()
         run: |
+          # Check-run annotations, so the demo explains itself without anyone
+          # fetching the log: error annotations are readable on a public repo
+          # without a token. One annotation per stage, lines joined and cut to
+          # fit the 1 KB per-annotation limit.
+          dclog() { docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml logs --no-color "$@"; }
+          annotate() {
+            label="$1"; text="$2"
+            [ -n "$text" ] || return 0
+            printf '::error::%s: %s\n' "$label" "$(printf '%s' "$text" | tr '\r\n' ' ' | sed 's/%/%25/g' | cut -c1-800)"
+          }
+          annotate "demo-init" "$(dclog --tail=15 demo-init 2>&1 || true)"
+          annotate "adapter uploads" "$(dclog --tail=400 adapter-ppe 2>&1 | grep -iE 'snapshot upload|Failed to upload|unknown job id' | tail -6 || true)"
+          annotate "relay events" "$(dclog --tail=600 relay 2>&1 | grep -iE 'CVWorkerRegistry|not stored|snapshot' | tail -6 || true)"
+          annotate "mock worker" "$(dclog --tail=10 demo-mock-worker 2>&1 || true)"
+
           echo "::group::container status"
           docker compose --env-file .env --profile '*' ps -a || true
           docker compose --env-file .env --profile '*' -f docker-compose.yml -f docker-compose.demo.yml ps -a || true
