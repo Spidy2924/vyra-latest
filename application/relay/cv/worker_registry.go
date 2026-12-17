@@ -109,6 +109,7 @@ type CVWorkerRegistry struct {
 	dbPersistSuccess atomic.Uint64
 	dbPersistFailure atomic.Uint64
 	dbQueueDropped   atomic.Uint64
+	lastSkipLog      atomic.Int64 // unix-second timestamp of the last "not stored" note
 }
 
 type WorkerRuntimeStats struct {
@@ -309,6 +310,29 @@ func metadataBool(meta map[string]interface{}, key string) bool {
 		return s == "1" || s == "true" || s == "yes" || s == "on"
 	}
 	return false
+}
+
+// logSkippedEvent explains, at most once every ten seconds, why an event that
+// arrived on the worker socket was not written to the database.
+func (r *CVWorkerRegistry) logSkippedEvent(workerID, agentID string, hasData, meaningful bool, metadata map[string]interface{}) {
+	now := time.Now().Unix()
+	last := r.lastSkipLog.Load()
+	if now-last < 10 || !r.lastSkipLog.CompareAndSwap(last, now) {
+		return
+	}
+	reason := "no agent_id"
+	switch {
+	case !hasData:
+		reason = "no data"
+	case !meaningful:
+		reason = "nothing noteworthy for shouldPersistEvent"
+	case agentID == "":
+		reason = "no agent_id"
+	}
+	kind, _ := metadata["event_kind"].(string)
+	agentType, _ := metadata["agent_type"].(string)
+	log.Printf("[CVWorkerRegistry] Event from worker %s not stored: %s (agent_id=%q agent_type=%q event_kind=%q has_snapshot=%v)",
+		workerID, reason, agentID, agentType, kind, metadata["snapshot_path"] != nil)
 }
 
 // shouldPersistEvent returns true only for events worth writing to the database.
@@ -693,6 +717,11 @@ func (r *CVWorkerRegistry) receiveLoop(worker *CVWorker) {
 					r.dbQueueDropped.Add(1)
 					log.Printf("[CVWorkerRegistry] DB write queue full, dropping event for agent %s", agentID)
 				}
+			} else if r.db != nil {
+				// "Frames arrive but no event ever lands" was invisible before: this
+				// branch dropped the event without a word. One line every ten seconds
+				// names the reason without flooding a high-FPS stream.
+				r.logSkippedEvent(worker.ID, agentID, data != nil, shouldPersistEvent(metadata), metadata)
 			}
 
 			r.eventBus.PublishWorkerEvent(&WorkerEvent{

@@ -153,6 +153,22 @@ async function fetchFrameBytes(frameId: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+// Snapshot uploads are the one leg of the pipeline with no other trace: the
+// relay logs a request only when it accepts one, so a failure here used to be
+// invisible in CI. Log the first attempt, every change of outcome, and then at
+// most one line every 30s, so a long demo stays readable.
+let snapshotAttempts = 0;
+let lastSnapshotOutcome: { outcome: string; at: number } | null = null;
+
+function logSnapshotOutcome(outcome: string, detail: Record<string, any>) {
+  snapshotAttempts++;
+  const now = Date.now();
+  const changed = !lastSnapshotOutcome || lastSnapshotOutcome.outcome !== outcome;
+  if (!changed && now - lastSnapshotOutcome!.at < 30_000) return;
+  lastSnapshotOutcome = { outcome, at: now };
+  log(`snapshot upload ${outcome}`, { ...detail, attempts: snapshotAttempts });
+}
+
 async function uploadSnapshot(snapshotPath: string): Promise<string | null> {
   try {
     // Read snapshot file
@@ -167,14 +183,20 @@ async function uploadSnapshot(snapshotPath: string): Promise<string | null> {
     });
 
     if (!res.ok) {
-      err(`Failed to upload snapshot: ${res.status} ${res.statusText}`);
+      const body = await res.text().catch(() => "");
+      err(`Failed to upload snapshot: ${res.status} ${res.statusText}`, body.slice(0, 200));
+      logSnapshotOutcome("failed", { path: snapshotPath, status: res.status, bytes: snapshotData.length });
       return null;
     }
 
     const result = await res.json() as { snapshot_path?: string };
+    logSnapshotOutcome("ok", { path: snapshotPath, status: res.status, stored_as: result.snapshot_path, bytes: snapshotData.length });
     return result.snapshot_path || null;
-  } catch (e) {
+  } catch (e: any) {
+    // A worker on another container cannot hand us a file: its path is local to
+    // it. Say so plainly instead of failing silently.
     err("Snapshot upload error:", e);
+    logSnapshotOutcome("unreadable", { path: snapshotPath, error: String(e?.message ?? e) });
     return null;
   }
 }
@@ -1041,6 +1063,8 @@ function enqueueJob(job_id: string, payload: any) {
   pumpQueue();
 }
 
+let droppedResponses = 0;
+
 function pumpQueue() {
   ensureEngineConnection();
   if (!engineWs || engineWs.readyState !== WebSocket.OPEN) return;
@@ -1080,6 +1104,17 @@ async function handleEngineWorkerResponse(msg: EngineToServer) {
   pendingJobs.delete(job_id);
 
   if (!ctx) {
+    // Dropped without a trace before: no pending job for this response, so no
+    // event is ever emitted for it. Say it, rate-limited, because a systematic
+    // mismatch here is exactly "frames flow but no events land".
+    droppedResponses++;
+    if (droppedResponses <= 3 || droppedResponses % 100 === 0) {
+      warn("worker_response for an unknown job id (dropped, no event emitted)", {
+        job_id,
+        dropped: droppedResponses,
+        in_flight: [...inFlight],
+      });
+    }
     pumpQueue();
     return;
   }
