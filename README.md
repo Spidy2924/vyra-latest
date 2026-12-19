@@ -56,6 +56,13 @@ a problem is in the pipeline or in the model.
 To watch the fake camera: `ffplay rtsp://localhost:8554/demo`. Stop everything
 with `docker compose -f docker-compose.yml -f docker-compose.demo.yml down`.
 
+## Deploying for real
+
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) is the single-machine guide: what the
+host needs, the three secrets and what each one protects, the first-run owner
+account, pointing the box at cameras, backups and restore, and how to upgrade
+without losing evidence. Start there if this is the first install.
+
 ## Quick start (Docker, no GPU)
 
 ```bash
