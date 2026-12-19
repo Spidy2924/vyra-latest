@@ -26,6 +26,8 @@ import {
   stopLLMWorker,
   systemRuntimeMetrics,
   type AgentInfo,
+  canManage,
+  readOnlyReason,
 } from '../../shared';
 import { toaster } from '../../ark/ArkToast';
 
@@ -201,7 +203,7 @@ const AgentCard: Component<{ def: AgentDef }> = (props) => {
               : 'bg-neu-900 border-neu-800 text-neu-500 cursor-not-allowed'
           }`}
           onClick={handleStart}
-          disabled={!canStart()}
+          disabled={!canStart() || !canManage()}
         >
           <FiPlay size={12} /> Start
         </button>
@@ -212,7 +214,7 @@ const AgentCard: Component<{ def: AgentDef }> = (props) => {
               : 'bg-neu-900 border-neu-800 text-neu-500 cursor-not-allowed'
           }`}
           onClick={handleStop}
-          disabled={!canStop()}
+          disabled={!canStop() || !canManage()}
         >
           <FiSquare size={12} /> Stop
         </button>
@@ -292,13 +294,13 @@ const WorkerPoolCard: Component<{
       </Show>
 
       <div class="flex items-center gap-1.5">
-        <button class="w-7 h-7 flex items-center justify-center rounded bg-neu-800 hover:bg-neu-700 text-neu-300 text-xs" onClick={() => props.onSetReplicas(clampReplica(props.replicas - 1))}>-</button>
+        <button class="w-7 h-7 flex items-center justify-center rounded bg-neu-800 hover:bg-neu-700 text-neu-300 text-xs" onClick={() => props.onSetReplicas(clampReplica(props.replicas - 1))} disabled={!canManage()} title={canManage() ? undefined : readOnlyReason}>-</button>
         <input
           class="w-10 text-center rounded bg-neu-900 border border-neu-700 text-neu-200 text-xs py-1"
           value={props.replicas}
           onInput={(e) => props.onSetReplicas(clampReplica(Number(e.currentTarget.value) || 0))}
         />
-        <button class="w-7 h-7 flex items-center justify-center rounded bg-neu-800 hover:bg-neu-700 text-neu-300 text-xs" onClick={() => props.onSetReplicas(clampReplica(props.replicas + 1))}>+</button>
+        <button class="w-7 h-7 flex items-center justify-center rounded bg-neu-800 hover:bg-neu-700 text-neu-300 text-xs" onClick={() => props.onSetReplicas(clampReplica(props.replicas + 1))} disabled={!canManage()} title={canManage() ? undefined : readOnlyReason}>+</button>
         <button
           class={`ml-auto px-2.5 py-1 rounded border text-[10px] font-medium ${
             pendingChanged() && !applying()
@@ -306,7 +308,7 @@ const WorkerPoolCard: Component<{
               : 'bg-neu-900 border-neu-800 text-neu-500 cursor-not-allowed'
           }`}
           onClick={applyScale}
-          disabled={!pendingChanged() || applying()}
+          disabled={!pendingChanged() || applying() || !canManage()}
         >
           {applying() ? 'Applying...' : pendingChanged() ? 'Apply' : 'Synced'}
         </button>
@@ -611,7 +613,7 @@ export default function TabAgents() {
                   if (ok) toaster.success({ title: 'Ask AI Worker started' });
                   else toaster.error({ title: 'Failed to start Ask AI Worker' });
                 }}
-                disabled={!canStartLLM()}
+                disabled={!canStartLLM() || !canManage()}
               >
                 <FiPlay size={12} class="inline mr-1" /> Start
               </button>
@@ -626,7 +628,7 @@ export default function TabAgents() {
                   if (ok) toaster.success({ title: 'Ask AI Worker stopped' });
                   else toaster.error({ title: 'Failed to stop Ask AI Worker' });
                 }}
-                disabled={!canStopLLM()}
+                disabled={!canStopLLM() || !canManage()}
               >
                 <FiSquare size={12} class="inline mr-1" /> Stop
               </button>
@@ -646,12 +648,14 @@ export default function TabAgents() {
             class="px-3 py-2 rounded-lg bg-neu-950 border border-neu-700/80 text-sm text-neu-100"
             placeholder="Agent name"
             value={customName()}
+            disabled={!canManage()}
             onInput={(e) => setCustomName(e.currentTarget.value)}
           />
           <input
             class="px-3 py-2 rounded-lg bg-neu-950 border border-neu-700/80 text-sm text-neu-100"
             placeholder="Instruction (required for VLM-only)"
             value={customInstruction()}
+            disabled={!canManage()}
             onInput={(e) => setCustomInstruction(e.currentTarget.value)}
           />
         </div>
@@ -674,6 +678,7 @@ export default function TabAgents() {
               class="hidden"
               type="file"
               accept=".pt"
+              disabled={!canManage()}
               onChange={(e) => setCustomModel(e.currentTarget.files?.[0] || null)}
             />
           </label>
@@ -682,7 +687,7 @@ export default function TabAgents() {
               ? 'bg-neu-950 border-neu-800 text-neu-500 cursor-not-allowed'
               : 'bg-blue-700/40 hover:bg-blue-700/60 border-blue-700/40 text-blue-200'}`}
             onClick={submitCustomAgent}
-            disabled={creatingCustom()}
+            disabled={creatingCustom() || !canManage()}
           >
             {creatingCustom() ? 'Creating...' : 'Create Agent'}
           </button>
@@ -775,7 +780,7 @@ export default function TabAgents() {
                             : 'bg-neu-900 border-neu-800 text-neu-500 cursor-not-allowed'
                         }`}
                         onClick={() => openStartDialog(agent)}
-                        disabled={!canStart()}
+                        disabled={!canStart() || !canManage()}
                       >
                         <FiPlay size={12} /> Start
                       </button>
@@ -786,7 +791,7 @@ export default function TabAgents() {
                             : 'bg-neu-900 border-neu-800 text-neu-500 cursor-not-allowed'
                         }`}
                         onClick={stopRuntime}
-                        disabled={!canStop()}
+                        disabled={!canStop() || !canManage()}
                       >
                         <FiSquare size={12} /> Stop
                       </button>

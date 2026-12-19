@@ -20,6 +20,8 @@ import {
   type AlertSettings,
   type AlertDelivery,
   type KBStats,
+  canManage,
+  readOnlyReason,
 } from '../../shared';
 
 const TabSettings: Component<{ onSave?: () => void; isSaving?: boolean }> = () => {
@@ -125,7 +127,12 @@ const KnowledgeBaseSettings: Component = () => {
               <FiRefreshCw size={13} />
               {loading() ? 'Refreshing' : 'Refresh'}
             </button>
-            <button class="btn-primary h-9 px-3" onClick={runReindex} disabled={reindexing()}>
+            <button
+              class="btn-primary h-9 px-3"
+              onClick={runReindex}
+              disabled={reindexing() || !canManage()}
+              title={canManage() ? undefined : readOnlyReason}
+            >
               <FiDatabase size={13} />
               {reindexing() ? 'Reindexing' : 'Reindex Knowledge Base'}
             </button>
@@ -246,6 +253,7 @@ const AlertsSettings: Component = () => {
               type="checkbox"
               checked={settings().enabled}
               onChange={(e) => patch('enabled', e.currentTarget.checked)}
+              disabled={!canManage()}
               class="h-4 w-4"
             />
             Enabled
@@ -259,6 +267,7 @@ const AlertsSettings: Component = () => {
             value={settings().webhook_url}
             onInput={(e) => patch('webhook_url', e.currentTarget.value)}
             placeholder="https://your-domain.com/webhook"
+            disabled={!canManage()}
             class="input w-full"
           />
         </div>
@@ -271,6 +280,7 @@ const AlertsSettings: Component = () => {
               value={settings().webhook_secret}
               onInput={(e) => patch('webhook_secret', e.currentTarget.value)}
               placeholder="adds X-VYRA-Signature: sha256=..."
+              disabled={!canManage()}
               class="input w-full"
             />
           </div>
@@ -279,6 +289,7 @@ const AlertsSettings: Component = () => {
             <select
               value={settings().min_severity}
               onChange={(e) => patch('min_severity', e.currentTarget.value as AlertSettings['min_severity'])}
+              disabled={!canManage()}
               class="input w-full"
             >
               <option value="low">Low and above</option>
@@ -295,6 +306,7 @@ const AlertsSettings: Component = () => {
             value={settings().email_to}
             onInput={(e) => patch('email_to', e.currentTarget.value)}
             placeholder="ops@your-domain.com"
+            disabled={!canManage()}
             class="input w-full"
           />
           <p class="text-[11px] text-neu-600">
@@ -303,12 +315,18 @@ const AlertsSettings: Component = () => {
         </div>
 
         <div class="flex items-center gap-3">
-          <button class="btn btn-primary" disabled={saving() || loading()} onClick={save}>
+          <button
+            class="btn btn-primary"
+            disabled={saving() || loading() || !canManage()}
+            title={canManage() ? undefined : readOnlyReason}
+            onClick={save}
+          >
             {saving() ? 'Saving…' : 'Save'}
           </button>
           <button
             class="btn"
-            disabled={testing() || !settings().webhook_url}
+            disabled={testing() || !settings().webhook_url || !canManage()}
+            title={canManage() ? undefined : readOnlyReason}
             onClick={runTest}
           >
             {testing() ? 'Sending…' : 'Send test alert'}
@@ -456,7 +474,8 @@ const FrameRateSettings: Component = () => {
           <div class="pt-4">
             <button
               class="btn btn-primary"
-              disabled={globalSaving()}
+              disabled={globalSaving() || !canManage()}
+              title={canManage() ? undefined : readOnlyReason}
               onClick={saveGlobalFps}
             >
               {globalSaving() ? 'Saving…' : globalSaved() ? 'Saved!' : 'Apply'}
@@ -620,7 +639,12 @@ const RuntimeTuningSettings: Component = () => {
       </div>
 
       <div class="flex items-center gap-3">
-        <button class="btn btn-primary" disabled={saving()} onClick={save}>
+        <button
+          class="btn btn-primary"
+          disabled={saving() || !canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          onClick={save}
+        >
           {saving() ? 'Saving…' : saved() ? 'Saved!' : 'Save Runtime Settings'}
         </button>
         <button class="btn btn-ghost" onClick={hydrate}>

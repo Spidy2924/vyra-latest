@@ -1,6 +1,7 @@
 import { createSignal, lazy, Suspense, type Component } from 'solid-js';
 import { FiSave, FiSettings } from 'solid-icons/fi';
 import MagneticButton from '../motion/MagneticButton';
+import { canManage, readOnlyReason } from '../../shared';
 import RevealOnScroll from '../motion/RevealOnScroll';
 
 const TabSettings = lazy(() => import('./TabSettings'));
@@ -29,7 +30,8 @@ const TabSystem: Component = () => {
             <MagneticButton
               class="saas-cta lift-on-hover interaction-layer disabled:opacity-60 disabled:cursor-not-allowed"
               onClick={handleSave}
-              disabled={isSaving()}
+              disabled={isSaving() || !canManage()}
+              title={canManage() ? undefined : readOnlyReason}
             >
               <FiSave size={14} />
               {isSaving() ? 'Saving...' : 'Save Changes'}

@@ -6,3 +6,19 @@
 @import './ark/ark.css';
 @import './styles/auth.css';
 @import './styles/marketing-v3.css';
+
+/* Read-only accounts: a control the relay will refuse must not look live.
+   Every gated button also carries disabled:opacity-* utilities; this is the
+   floor for ones that do not. */
+button:disabled,
+[role="button"][aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  filter: saturate(0.5);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

@@ -22,6 +22,8 @@ import {
   patchAgent,
   subscribeToAgentEvents,
   type AgentEvent,
+  canManage,
+  readOnlyReason,
 } from '../../shared';
 import VideoTile from '../VideoTile';
 
@@ -308,6 +310,7 @@ const TabBirdEye: Component = () => {
   );
 
   const toggleAgentForService = async (agentId: string, serviceId: string, enabled: boolean) => {
+    if (!canManage()) return; // a viewer's write is refused by the relay; do not send it
     const agent = agents().find((a) => a.id === agentId);
     if (!agent) return;
     const current = new Set(agent.service_ids || []);
@@ -318,6 +321,7 @@ const TabBirdEye: Component = () => {
   };
 
   const applyAgentToAllVisible = async () => {
+    if (!canManage()) return;
     const agentId = applyAllAgentId();
     if (!agentId) return;
     const agent = agents().find((a) => a.id === agentId);
@@ -346,7 +350,8 @@ const TabBirdEye: Component = () => {
 
   const Checkbox = (props: { checked: boolean; onChange: () => void }) => (
     <div
-      class={`flex-shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center cursor-pointer transition-colors ${props.checked ? 'bg-violet-600 border-violet-600' : 'border-neu-600'}`}
+      class={`flex-shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center transition-colors ${canManage() ? 'cursor-pointer' : 'cursor-not-allowed opacity-40'} ${props.checked ? 'bg-violet-600 border-violet-600' : 'border-neu-600'}`}
+      title={canManage() ? undefined : readOnlyReason}
       onClick={props.onChange}
     >
       {props.checked && (
@@ -446,7 +451,12 @@ const TabBirdEye: Component = () => {
           <Show
             when={bulkApplied()}
             fallback={
-              <button class="btn-small" onClick={applyAgentToAllVisible} disabled={!applyAllAgentId()}>
+              <button
+                class="btn-small"
+                onClick={applyAgentToAllVisible}
+                disabled={!applyAllAgentId() || !canManage()}
+                title={canManage() ? undefined : readOnlyReason}
+              >
                 Apply to all
               </button>
             }

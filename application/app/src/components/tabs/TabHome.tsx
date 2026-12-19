@@ -11,6 +11,7 @@ import {
   assignCameraToNode, unassignCameraFromNode,
   systemStatus, fetchSystemStatus,
   fetchRecentAgentEventsRest, type AgentEvent,
+  canManage, readOnlyReason,
 } from '../../shared';
 import { ArkDialog } from '../../ark/ArkDialog';
 import { ArkTabs } from '../../ark/ArkTabs';
@@ -191,7 +192,12 @@ function CreateNodeDialog() {
   return (
     <ArkDialog
       trigger={(_, setOpen) => (
-        <button onClick={() => setOpen(true)} class="btn-primary flex items-center gap-1.5">
+        <button
+          onClick={() => setOpen(true)}
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="btn-primary flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
           <FiPlus class="w-4 h-4" />
           Create Node
         </button>
@@ -248,7 +254,9 @@ function RenameNodeDialog(props: { id: string; currentName: string }) {
       trigger={(_, setOpen) => (
         <button
           onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5"
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <FiEdit2 class="w-3 h-3" />
           Rename
@@ -301,7 +309,9 @@ function DeleteNodeDialog(props: { id: string; name: string }) {
       trigger={(_, setOpen) => (
         <button
           onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5"
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <FiTrash2 class="w-3 h-3" />
           Delete
@@ -383,7 +393,9 @@ function NodeCameraAssignDialog(props: { nodeID: string; nodeName: string }) {
       trigger={(_, setOpen) => (
         <button
           onClick={(e) => { e.stopPropagation(); prepareOpen(setOpen); }}
-          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5"
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <FiCamera class="w-3 h-3" />
           Cameras
@@ -526,7 +538,9 @@ export function ManagedNodesView() {
                           fallback={
                             <button
                               onClick={() => handleStart(mn.id)}
-                              class="px-3 py-1.5 rounded-lg border border-green-700 bg-green-900/30 hover:bg-green-900/50 text-green-400 text-xs font-medium transition-colors flex items-center gap-1.5"
+                              disabled={!canManage()}
+                              title={canManage() ? undefined : readOnlyReason}
+                              class="px-3 py-1.5 rounded-lg border border-green-700 bg-green-900/30 hover:bg-green-900/50 text-green-400 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <FiPlay class="w-3 h-3" />
                               Start
@@ -535,7 +549,9 @@ export function ManagedNodesView() {
                         >
                           <button
                             onClick={() => handleStop(mn.id)}
-                            class="px-3 py-1.5 rounded-lg border border-red-700 bg-red-900/30 hover:bg-red-900/50 text-red-400 text-xs font-medium transition-colors flex items-center gap-1.5"
+                            disabled={!canManage()}
+                            title={canManage() ? undefined : readOnlyReason}
+                            class="px-3 py-1.5 rounded-lg border border-red-700 bg-red-900/30 hover:bg-red-900/50 text-red-400 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <FiSquare class="w-3 h-3" />
                             Stop
@@ -576,7 +592,9 @@ function CameraDeleteDialog(props: { camera: CameraInfo }) {
       trigger={(_, setOpen) => (
         <button
           onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5"
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <FiTrash2 class="w-3 h-3" />
           Delete
@@ -641,7 +659,9 @@ function CameraEditDialog(props: { camera: CameraInfo }) {
       trigger={(_, setOpen) => (
         <button
           onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5"
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="px-3 py-1.5 rounded-lg border border-neu-750 bg-neu-800 hover:bg-neu-850 text-neu-300 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <FiEdit2 class="w-3 h-3" />
           Edit
@@ -713,7 +733,7 @@ function CameraEditDialog(props: { camera: CameraInfo }) {
         </div>
         <div class="flex justify-end pt-2">
           <Dialog.CloseTrigger>
-            <button onClick={handleSave} disabled={!name().trim() || !addr().trim() || port() <= 0}
+            <button onClick={handleSave} disabled={!name().trim() || !addr().trim() || port() <= 0 || !canManage()} title={canManage() ? undefined : readOnlyReason}
               class="btn-primary disabled:opacity-50">
               Save Changes
             </button>
@@ -772,7 +792,12 @@ function AddCameraDialog() {
   return (
     <ArkDialog
       trigger={(_, setOpen) => (
-        <button onClick={() => setOpen(true)} class="btn-primary flex items-center gap-1.5">
+        <button
+          onClick={() => setOpen(true)}
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
+          class="btn-primary flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
           <FiPlus class="w-4 h-4" />
           Add Camera
         </button>

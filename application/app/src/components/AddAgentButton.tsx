@@ -1,7 +1,7 @@
 import { ArkDialog } from "../ark/ArkDialog";
 import { createSignal, untrack } from "solid-js";
 import AgentPlusSVG from "../assets/icons/AgentPlus.svg";
-import { relayFetch, setTab, fetchAgents } from "../shared";
+import { relayFetch, setTab, fetchAgents, canManage, readOnlyReason } from "../shared";
 import { toaster } from "../ark/ArkToast";
 import { AgentForm } from "./AgentForm";
 
@@ -85,7 +85,9 @@ export default function AddAgentButton() {
             trigger={(_, setOpen) => (
                 <button
                     onClick={() => setOpen(true)}
-                    class="w-full btn-primary flex items-center justify-center space-x-2"
+                    disabled={!canManage()}
+                    title={canManage() ? undefined : readOnlyReason}
+                    class="w-full btn-primary flex items-center justify-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                     <img src={AgentPlusSVG} class="w-5 h-5" style="filter: brightness(0) invert(1)" />
                     <span>Create Agent</span>

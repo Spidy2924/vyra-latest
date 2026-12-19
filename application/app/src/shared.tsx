@@ -90,8 +90,29 @@ export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
 
 // Helper function to make authenticated API requests
 // Automatically adds JWT token and relay base URL
+// Paths a read-only account may still POST to. Same list as the relay's
+// viewerWriteAllowlist: the credential is the request (login/register), the
+// cookie is the caller's own (logout), and /storage/sign only mints a URL for
+// media the viewer is already allowed to see.
+const READ_ONLY_ALLOWED_WRITES = ['/auth/login', '/auth/register', '/auth/logout', '/storage/sign'];
+
 export const relayFetch = async (path: string, options?: RequestInit): Promise<Response> => {
   const token = getToken();
+
+  // A viewer's write is refused by the relay. Refusing it here too means the
+  // dashboard says why instead of showing a bare 403, and no doomed request
+  // leaves the browser. The server stays the authority: this only mirrors it.
+  const method = (options?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && !canManage()) {
+    const allowed = READ_ONLY_ALLOWED_WRITES.some((p) => path === p || path.startsWith(p + '?'));
+    if (!allowed) {
+      console.warn('[relayFetch] blocked %s %s: read-only account', method, path);
+      return new Response(
+        JSON.stringify({ success: false, message: readOnlyReason }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+  }
 
   // Convert HeadersInit to Record<string, string>
   const headers: Record<string, string> = {};
@@ -178,6 +199,11 @@ export interface User {
   id: number;
   email: string;
   name: string;
+  // Role is owner, admin or viewer. The relay decides it and refuses writes from
+  // a viewer; the dashboard reads it so it does not offer controls the server
+  // will reject. Absent means viewer: an older relay that does not send a role
+  // must not leave the UI looking more capable than the API is.
+  role?: 'owner' | 'admin' | 'viewer';
 }
 
 export interface AuthState {
@@ -192,6 +218,22 @@ export const [authState, setAuthState] = createSignal<AuthState>({
   isAuthenticated: false,
   isLoading: true,
 });
+
+// Role helpers. The API is the authority - a viewer's writes are refused there
+// whatever this returns - so these exist only to keep the dashboard from
+// offering controls that cannot work.
+export const currentRole = (): 'owner' | 'admin' | 'viewer' => authState().user?.role ?? 'viewer';
+
+// canManage mirrors the relay's roleGate: owners and admins may change the box,
+// viewers are read-only. While auth is still loading nothing is treated as
+// manageable, so a slow /auth/me cannot flash an admin's controls at a viewer.
+export const canManage = (): boolean => {
+  if (authState().isLoading || !authState().isAuthenticated) return false;
+  const role = currentRole();
+  return role === 'owner' || role === 'admin';
+};
+
+export const readOnlyReason = 'Your account is read-only. Ask an owner to change your role.';
 
 // Config state
 export interface ConfigState {

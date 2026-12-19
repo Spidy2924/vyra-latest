@@ -6,6 +6,7 @@ import {
   fetchPersonSightings, fetchPersonMoments, fetchTimelineIdentities, fetchTimelineIdentityMoments,
   relay,
   signedMediaUrl, getToken, type PersonInfo, type PersonSighting, type PersonFaceProfileInfo, type PersonMoment, type TimelineIdentity,
+  canManage, readOnlyReason,
 } from '../../shared';
 import { toaster } from '../../ark/ArkToast';
 
@@ -368,7 +369,12 @@ const PersonCard: Component<{ person: PersonInfo }> = (props) => {
                 >
                   {enrollmentReady() ? 'Ready' : 'Not Ready'}
                 </span>
-                <button onClick={startEdit} class="text-neu-500 hover:text-neu-200 transition-colors" title="Rename">
+                <button
+                  onClick={startEdit}
+                  class="text-neu-500 hover:text-neu-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  disabled={!canManage()}
+                  title={canManage() ? 'Rename' : readOnlyReason}
+                >
                   <FiEdit2 size={13} />
                 </button>
               </div>
@@ -422,8 +428,8 @@ const PersonCard: Component<{ person: PersonInfo }> = (props) => {
                       <button
                         class="absolute right-1 top-1 w-5 h-5 rounded-full bg-red-900/80 hover:bg-red-800 text-red-100 flex items-center justify-center disabled:opacity-60"
                         onClick={() => handleDeleteProfile(profile)}
-                        disabled={deletingProfileId() === profile.id}
-                        title="Delete profile"
+                        disabled={deletingProfileId() === profile.id || !canManage()}
+                        title={canManage() ? 'Delete profile' : readOnlyReason}
                       >
                         <FiX size={11} />
                       </button>
@@ -581,8 +587,10 @@ export default function TabPersons() {
           </p>
         </div>
         <button
-          class="flex items-center gap-2 px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 border border-violet-500/40 text-white text-xs font-semibold shadow-sm"
+          class="flex items-center gap-2 px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 border border-violet-500/40 text-white text-xs font-semibold shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
           onClick={() => setAdding(!adding())}
+          disabled={!canManage()}
+          title={canManage() ? undefined : readOnlyReason}
         >
           <FiPlus size={13} /> Add Person
         </button>
@@ -602,7 +610,8 @@ export default function TabPersons() {
             <button
               class="px-4 py-2 rounded-lg bg-violet-700 hover:bg-violet-600 text-white text-xs font-semibold disabled:opacity-50"
               onClick={handleCreate}
-              disabled={creating() || !newName().trim()}
+              disabled={creating() || !newName().trim() || !canManage()}
+              title={canManage() ? undefined : readOnlyReason}
             >
               {creating() ? 'Adding...' : 'Add'}
             </button>

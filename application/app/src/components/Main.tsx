@@ -5,6 +5,7 @@ import ArkToast from '../ark/ArkToast';
 import NodeAuthDialog from './NodeAuthDialog';
 import { tab, type Tab } from '../shared';
 import { useAgentPanel } from './AgentPanel';
+import ReadOnlyNotice from './ReadOnlyNotice';
 
 const VideoTile = lazy(() => import('./VideoTile'));
 const TabCommandCenter = lazy(() => import('./tabs/TabCommandCenter'));
@@ -34,7 +35,9 @@ const Main: Component = () => {
       <NodeAuthDialog />
       <SideBar />
 
-      <div class="relative flex-1 h-screen overflow-hidden min-w-0 z-[1]">
+      <div class="relative flex-1 h-screen overflow-hidden min-w-0 z-[1] flex flex-col">
+        <ReadOnlyNotice />
+        <div class="flex-1 min-h-0 overflow-hidden">
         <Switch
           fallback={
             <TabLayout title="Command Center" subtitle="Live operations and spatial context">
@@ -107,6 +110,7 @@ const Main: Component = () => {
             </TabLayout>
           </Match>
         </Switch>
+        </div>
       </div>
     </div>
   );
