@@ -213,3 +213,63 @@ jobs:
       - name: Tear the demo down
         if: always()
         run: docker compose --env-file .env -f docker-compose.yml -f docker-compose.demo.yml down -v || true
+
+  # A separate job on purpose. It builds the worker image and pulls 52 MB of
+  # model weights from Hugging Face, so it is the slowest and most network
+  # dependent thing in this workflow; keeping it out of `stack` means a slow
+  # download or a Hugging Face outage cannot turn the fast pipeline red, and a
+  # failure here is unambiguous: the model itself is the problem.
+  #
+  # It is not a quality gate. It proves the shipped weights load in the shipped
+  # worker image and that the inference path returns a detection on an image
+  # known to contain one. Accuracy is measured nowhere yet; see
+  # engine/py/fixtures/README.md.
+  inference:
+    name: real model inference
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the worker image
+        run: |
+          time docker build -f engine/py/Dockerfile.worker -t vyra/cv-worker:ci engine/py
+
+      # The fixture is mounted rather than copied into the image, the same way
+      # the engine's frames arrive at a worker in production: a path on a
+      # volume, not a file baked into the build.
+      - name: Load the real model and detect on a known image
+        run: |
+          set -o pipefail
+          time docker run --rm \
+            -v "$PWD/engine/py/fixtures:/fixtures:ro" \
+            -v "$PWD/engine:/repo-engine:ro" \
+            vyra/cv-worker:ci \
+            uv run --no-sync python ppe_smoke.py /fixtures/ppe_public_domain.jpg \
+              --expect-label "NO-Safety Vest" \
+              --min-confidence 0.35 \
+              --report-only /repo-engine/no_hardhat.jpeg \
+            | tee /tmp/ppe-smoke.json
+
+      # The numbers the job exists to report: load time, inference time, what it
+      # saw, and what the demo photo produces with the real model.
+      - name: Report what the model did
+        if: always()
+        run: |
+          if [ -s /tmp/ppe-smoke.json ]; then
+            jq -r '
+              "ok: \(.ok)",
+              "model: \(.model)",
+              "load: \(.load_seconds)s, inference: \(.infer_seconds)s",
+              "detections: \(.detection_count) \(.top)",
+              "reported only: \(.reported_only | map("\(.image) -> \(.detection_count)") | join(", "))",
+              (if (.failures | length) > 0 then "failures: \(.failures)" else empty end)
+            ' /tmp/ppe-smoke.json | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "the smoke script produced no JSON; see the step above" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
